@@ -34,6 +34,8 @@ import com.noticedesk.api.agent.IssueMatchingAgent.MatchedNoticeInfo;
 import com.noticedesk.api.service.matching.CatalogueService;
 import com.noticedesk.api.service.matching.CodeDefectMerger;
 import com.noticedesk.api.service.matching.DefectChecker;
+import com.noticedesk.api.service.matching.DemandTotals;
+import com.noticedesk.api.service.matching.TemplateVariableKinds;
 import com.noticedesk.api.service.matching.DefectChecker.CodeDefect;
 import com.noticedesk.api.service.matching.DraftCheckService;
 import com.noticedesk.api.service.matching.DraftTextCleanup;
@@ -104,6 +106,8 @@ public class V7DraftingPipelineService {
     public static final String FLAG_VARIABLE_AGENT_NOT_CALLED = "warn:variable_agent_not_called";
     /** Draft flag (warn): the template variable step failed or returned unusable output twice; placeholders stay [[MISSING]]. */
     public static final String FLAG_VARIABLE_AGENT_FAILED = "warn:variable_agent_failed";
+    /** Draft flag (warn): a value read for a template variable was not of the variable's kind and was not used. */
+    public static final String FLAG_VARIABLE_REJECTED = "warn:template_variable_rejected";
 
     /** Client-facing placeholder for an AI issue the writer could not (or was not allowed to) write. */
     public static final String AI_FAILED_PLACEHOLDER = "[[PARTNER: AI draft failed — write manually]]";
@@ -581,7 +585,7 @@ public class V7DraftingPipelineService {
                 matchingResult, filledTemplates, input, draftStage, aiContent, hsContent, notes);
 
         List<DraftCheckResult> checkResults = new ArrayList<>(
-                draftCheckService.runAllChecks(matchingResult, assemblyResult, draftSection, draftStage));
+                draftCheckService.runAllChecks(matchingResult, assemblyResult, draftSection, draftStage, fullOcrText));
         if (!allCitations.isEmpty()) {
             checkResults.addAll(draftCheckService.citationChecks(verified));
         }
@@ -730,6 +734,13 @@ public class V7DraftingPipelineService {
                     // a supplier / recipient GSTIN never fills a client field
                     notes.add("Issue #" + issue.issueNo() + ": template variable " + name + " not filled: the value is not the"
                             + " taxpayer's GSTIN.");
+                    continue;
+                }
+                if (!TemplateVariableKinds.fits(name, value)) {
+                    // e.g. "17800" for issue.late_fee_status: treated as not found ([[MISSING]], an item to fill)
+                    notes.add("Issue #" + issue.issueNo() + ": " + TemplateVariableKinds.rejectionNote(name)
+                            + " (the document value is not of that kind; left as [[MISSING]]).");
+                    flags.add(FLAG_VARIABLE_REJECTED);
                     continue;
                 }
                 facts.put(TemplateFillService.factKeyForVariable(name), value);
@@ -895,9 +906,16 @@ public class V7DraftingPipelineService {
         String kind = NoticeHeaderFacts.authorityKind(text);
         if ((authority == null || authority.isBlank()) && kind != null) authority = kind + " authorities";
 
+        // total demand: the notice's own demand clauses, else the issue amounts, over the matcher's figure
+        Double total = verifyTotalDemand(n.totalDemandAmount(), mr.issues(), text, noticeId, notes, flags, flagDetails);
+
         MatchingResult outMr = mr;
         if (!Objects.equals(fy, n.financialYear()) || !Objects.equals(authority, n.authority()) || !Objects.equals(gstin, n.gstin())) {
-            outMr = mr.withNotice(n.withHeaderFacts(fy, authority, gstin));
+            n = n.withHeaderFacts(fy, authority, gstin);
+            outMr = mr.withNotice(n);
+        }
+        if (!Objects.equals(total, n.totalDemandAmount())) {
+            outMr = outMr.withNotice(n.withTotalDemandAmount(total));
         }
         DraftingInput outInput = input;
         if (input != null) {
@@ -909,6 +927,41 @@ public class V7DraftingPipelineService {
             }
         }
         return new HeaderFacts(outMr, outInput);
+    }
+
+    /** Warn flag: the matcher's total demand was replaced by the total of the notice's demand clauses / issue amounts. */
+    public static final String FLAG_TOTAL_DEMAND_CORRECTED = "warn:total_demand_corrected";
+
+    /**
+     * The total demand the draft states: the sum of the notice's demand clauses ({@link DemandTotals#fromDemandClauses})
+     * when the text has them, else the matcher's figure, else the sum of the issue amounts. A matcher figure more than 1%
+     * away from the chosen one is replaced, with a partner note and {@link #FLAG_TOTAL_DEMAND_CORRECTED}.
+     */
+    static Double verifyTotalDemand(Double stated, List<MatchedIssue> issues, String text, UUID noticeId, List<String> notes,
+                                    Set<String> flags, Map<String, Map<String, Object>> flagDetails) {
+        java.math.BigDecimal clauses = DemandTotals.fromDemandClauses(text);
+        java.math.BigDecimal issueSum = DemandTotals.sumOfIssueAmounts(issues, text);
+        java.math.BigDecimal chosen = clauses != null ? clauses : stated != null ? DemandTotals.of(stated) : issueSum;
+        if (chosen == null) return stated;
+        String source = clauses != null ? "the notice's demand clauses" : stated != null ? "the matcher" : "the sum of the issue amounts";
+        if (stated == null) {
+            notes.add("Total demand " + TemplateFillService.formatIndianCurrency(chosen) + " set by code from " + source + ".");
+            return chosen.doubleValue();
+        }
+        if (DemandTotals.differ(DemandTotals.of(stated), chosen)) {
+            log.warn("Notice {}: matcher total demand {} replaced by {} from {}", noticeId, stated, chosen, source);
+            flags.add(FLAG_TOTAL_DEMAND_CORRECTED);
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("matcher", TemplateFillService.formatIndianCurrency(DemandTotals.of(stated)));
+            d.put("chosen", TemplateFillService.formatIndianCurrency(chosen));
+            d.put("source", source);
+            if (issueSum != null) d.put("issue_sum", TemplateFillService.formatIndianCurrency(issueSum));
+            flagDetails.put(FLAG_TOTAL_DEMAND_CORRECTED, d);
+            notes.add("Total demand corrected by code: the matcher gave " + d.get("matcher") + "; " + source + " total "
+                    + d.get("chosen") + ". Partner to confirm.");
+            return chosen.doubleValue();
+        }
+        return stated;
     }
 
     /** The drafting input with the legal name, taxpayer GSTIN, state and financial year set by {@link #applyHeaderFacts}. */

@@ -48,10 +48,15 @@ import java.util.regex.Pattern;
 @Slf4j
 public class ShortlistTitleAgent {
 
-    /** File {@code prompts/shortlist_titles_v1.md}; its header carries the revision (v1.1: ids-only answer; v1.2: ranked). */
+    /** File {@code prompts/shortlist_titles_v1.md}; its header carries the revision (v1.1: ids-only answer; v1.2: ranked; v1.3: at most
+     * {@link #maxNames()} names). */
     public static final String PROMPT_VERSION = "shortlist_titles_v1";
     /** Card ids looked for in an answer whose JSON cannot be read. */
     static final Pattern CARD_ID = Pattern.compile("\\bNDK-(?:AI-)?\\d{3}\\b");
+    /** Placeholder in the prompt file for the most card ids the model may name ({@link #maxNames()}). */
+    static final String MAX_NAMES_PLACEHOLDER = "{{max_names}}";
+    /** Names asked for when {@code title-max-cards} is 0 (keep every id). */
+    static final int MAX_NAMES_WHEN_UNCAPPED = 40;
     /** Agent key for effort / max_tokens / budget lines ({@code step=shortlist} in the call log). */
     public static final String AGENT_KEY = AppProperties.Llm.SHORTLIST;
 
@@ -95,6 +100,16 @@ public class ShortlistTitleAgent {
         }
     }
 
+    /**
+     * The result of one title pass: the picks, or null with the reason the pass could not be used (one line, never
+     * content: the budget refusal, the exception, the stop reason, "no usable output after retry").
+     */
+    public record Outcome(Picks picks, String failureReason) {
+        public boolean failed() {
+            return picks == null;
+        }
+    }
+
     /** Parsed answer: the ids (model order, capped), whether the regex fallback found them, and how many came back. */
     record Parsed(Set<String> ids, boolean fallback, int returnedCount) {
         Parsed(Set<String> ids, boolean fallback) {
@@ -108,6 +123,15 @@ public class ShortlistTitleAgent {
             return AppProperties.Matching.Shortlist.DEFAULT_TITLE_MAX_CARDS;
         }
         return Math.max(0, properties.getMatching().getShortlist().getTitleMaxCards());
+    }
+
+    /**
+     * The most card ids the prompt lets the model name: {@link #maxCards()} + 5 (a margin above the cap for ids not in
+     * the catalogue), or {@link #MAX_NAMES_WHEN_UNCAPPED} when the cap is off.
+     */
+    int maxNames() {
+        int max = maxCards();
+        return max <= 0 ? MAX_NAMES_WHEN_UNCAPPED : max + 5;
     }
 
     /** The first {@link #maxCards()} ids of a ranked answer, in the answer's order. */
@@ -147,12 +171,22 @@ public class ShortlistTitleAgent {
      *         refused it
      */
     public Picks pickCards(List<IssueCard> cards, String noticeType, String noticeText, UUID noticeId, NoticeCallBudget budget) {
+        return pickCardsOutcome(cards, noticeType, noticeText, noticeId, budget).picks();
+    }
+
+    /**
+     * As {@link #pickCards}, with the reason when the pass could not be used (for the caller that must decide whether
+     * to stop the notice: {@code matching.shortlist.ai-required}). An empty catalogue or an unavailable agent is a
+     * failure with the reason "not available".
+     */
+    public Outcome pickCardsOutcome(List<IssueCard> cards, String noticeType, String noticeText, UUID noticeId, NoticeCallBudget budget) {
         Map<String, IssueCard> byId = CatalogueService.byId(cards);
-        if (byId.isEmpty() || !available()) return null;
+        if (byId.isEmpty() || !available()) return new Outcome(null, "not available");
         String model = model();
         String label = "ShortlistTitleAgent (" + byId.size() + " titles)";
         String systemPrompt = systemPrompt(cards);
         String userPrompt = userPrompt(noticeType, noticeText);
+        String[] failure = new String[1];
         try {
             LlmProvider llm = llmFactory.getLlmForAgent(AGENT_KEY);
             // the same notice must give the same shortlist: temperature 0 where the provider / model takes one
@@ -164,19 +198,21 @@ public class ShortlistTitleAgent {
                         Parsed parsed = cap(parseTolerant(response.content(), byId.keySet()));
                         return new Picks(parsed.ids(), response.model() != null ? response.model() : model, parsed.fallback(),
                                 parsed.returnedCount());
-                    }, true);
+                    }, true, reason -> failure[0] = reason);
             if (picks == null) {
-                log.warn("{} produced no usable output; shortlist by labels only", label);
-            } else {
-                log.info("{} named {} card(s), {} kept{}", label, picks.returnedCount(), picks.cardIds().size(),
-                        picks.parseFallback() ? " (ids taken from unparseable JSON)" : "");
+                String reason = failure[0] != null ? failure[0] : "no usable output";
+                log.warn("{} produced no usable output ({})", label, reason);
+                return new Outcome(null, reason);
             }
-            return picks;
+            log.info("{} named {} card(s), {} kept{}", label, picks.returnedCount(), picks.cardIds().size(),
+                    picks.parseFallback() ? " (ids taken from unparseable JSON)" : "");
+            return new Outcome(picks, null);
         } catch (LlmFatalException e) {
             throw e;   // billing / auth error or live run aborted: never a silent fallback
         } catch (Exception e) {
             log.error("{} execution failed: {}", label, e.getMessage());
-            return null;
+            return new Outcome(null, "execution failed: " + e.getClass().getSimpleName()
+                    + (e.getMessage() != null ? " " + e.getMessage() : ""));
         }
     }
 
@@ -184,7 +220,9 @@ public class ShortlistTitleAgent {
     String systemPrompt(List<IssueCard> cards) {
         List<IssueCard> sorted = new ArrayList<>(CatalogueService.byId(cards).values());
         sorted.sort(Comparator.comparing(IssueCard::cardId));
-        StringBuilder sb = new StringBuilder(loadPrompt().stripTrailing()).append('\n');
+        // the limit depends only on the settings, the same for every notice in a run: the cached prefix stays stable
+        String instructions = loadPrompt().replace(MAX_NAMES_PLACEHOLDER, Integer.toString(maxNames()));
+        StringBuilder sb = new StringBuilder(instructions.stripTrailing()).append('\n');
         for (IssueCard c : sorted) {
             sb.append(c.cardId()).append(" | ").append(oneLine(c.title())).append('\n');
         }

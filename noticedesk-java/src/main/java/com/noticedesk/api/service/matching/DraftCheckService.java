@@ -34,6 +34,20 @@ public class DraftCheckService {
             + "|match status|strength note|\\[STUB\\b|\\b(?:opus|sonnet|haiku|claude|gpt-?\\d*|gemini)\\b");
     private static final Pattern SECTION_73_PROCEEDING = Pattern.compile("(?i)section\\s+73\\b");
     private static final Pattern SECTION_74_PROCEEDING = Pattern.compile("(?i)section\\s+74A?\\b");
+    /** "Section 73", "Section 73(1)", "Section 73 of the CGST Act, 2017". */
+    private static final String S73 = "section\\s+73(?!\\d)(?:\\s*\\(\\s*\\d+\\s*\\))?(?:\\s+of\\s+the\\s+[A-Z]+\\s+act(?:\\s*,\\s*\\d{4})?)?";
+    /**
+     * The standard Section 74 -> 73 fallback argument of a Section 74 reply ("the matter, if at all, falls under Section
+     * 73", "only under Section 73", "Section 73 and not Section 74", "invoke Section 73", re-determination under
+     * Section 73): such a mention is not a wrong proceeding.
+     */
+    static final Pattern SECTION_73_FALLBACK = Pattern.compile("(?i)"
+            + "\\bfall(?:s|ing)?\\b[^.;]{0,40}?\\b(?:under|within)\\s+" + S73
+            + "|\\b(?:if\\s+at\\s+all|at\\s+best|at\\s+the\\s+most|at\\s+most|only)\\s*,?\\s*(?:\\w+\\s+){0,3}?(?:under|within|in\\s+terms\\s+of)\\s+" + S73
+            + "|" + S73 + "\\s*,?\\s*(?:and|but)\\s+not\\s+(?:under\\s+)?section\\s+74A?\\b"
+            + "|\\binvok\\w*\\s+(?:only\\s+)?" + S73
+            + "|\\bre-?determin\\w*\\s+(?:\\w+\\s+){0,4}?under\\s+" + S73
+            + "|\\bnot\\s+(?:under\\s+)?section\\s+74A?\\b[^.;]{0,20}?\\bbut\\s+(?:under\\s+)?" + S73);
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
 
@@ -58,6 +72,24 @@ public class DraftCheckService {
             AssembledReplyResult assemblyResult,
             String noticeSection,
             String stage
+    ) {
+        return runAllChecks(matchingResult, assemblyResult, noticeSection, stage, null);
+    }
+
+    /** "Total Demand Amount: Rs 4,49,46,680" / "Total Amount Demanded:</strong> Rs ..." as stated in the reply. */
+    private static final Pattern STATED_TOTAL = Pattern.compile(
+            "(?i)total\\s+(?:demand\\s+amount|amount\\s+demanded|demand)\\s*:?\\s*(?:<[^>]+>\\s*)*(?:Rs\\.?|INR|₹)\\s*([\\d,]+(?:\\.\\d+)?)");
+
+    /**
+     * As {@link #runAllChecks(MatchingResult, AssembledReplyResult, String, String)}; with the notice text, the
+     * figure check also compares the stated total demand with the notice's demand clauses.
+     */
+    public List<DraftCheckResult> runAllChecks(
+            MatchingResult matchingResult,
+            AssembledReplyResult assemblyResult,
+            String noticeSection,
+            String stage,
+            String noticeText
     ) {
         List<DraftCheckResult> results = new ArrayList<>();
 
@@ -142,11 +174,48 @@ public class DraftCheckService {
                 }
             }
         }
+        // the stated total demand (notice block and every "Total Demand Amount" in the reply) against the sum of the
+        // issue amounts and the notice's demand clauses: more than 1% apart fails
+        // tax / ITC issue amounts only: a late fee, interest or penalty issue is compared with its own clause below
+        java.math.BigDecimal issueSum = DemandTotals.sumOfIssueAmounts(issues, noticeText);
+        java.math.BigDecimal clauseTotal = DemandTotals.fromDemandClauses(noticeText);
+        Set<java.math.BigDecimal> statedTotals = new LinkedHashSet<>();
+        if (matchingResult.notice() != null && matchingResult.notice().totalDemandAmount() != null) {
+            statedTotals.add(DemandTotals.of(matchingResult.notice().totalDemandAmount()).stripTrailingZeros());
+        }
+        Matcher statedM = STATED_TOTAL.matcher(fullReplyHtml);
+        while (statedM.find()) {
+            java.math.BigDecimal v = NoticeHeaderFacts.parseAmount(statedM.group(1));
+            if (v != null) statedTotals.add(v.stripTrailingZeros());
+        }
+        for (java.math.BigDecimal stated : statedTotals) {
+            String shown = TemplateFillService.formatIndianCurrency(stated);
+            if (DemandTotals.differ(stated, issueSum)) {
+                figuresConsistent = false;
+                figureMismatches.add("Total demand " + shown + " differs from the sum of the issue amounts "
+                        + TemplateFillService.formatIndianCurrency(issueSum));
+            }
+            if (DemandTotals.differ(stated, clauseTotal)) {
+                figuresConsistent = false;
+                figureMismatches.add("Total demand " + shown + " differs from the notice's demand clauses "
+                        + TemplateFillService.formatIndianCurrency(clauseTotal));
+            }
+        }
+        // late fee / interest / penalty stated in the notice's demand clauses against the same kind in the issue amounts
+        List<String> nonTax = DemandTotals.nonTaxMismatches(issues, noticeText);
+        if (!nonTax.isEmpty()) {
+            figuresConsistent = false;
+            figureMismatches.addAll(nonTax);
+        }
+        Map<String, Object> figureDetails = new LinkedHashMap<>();
+        figureDetails.put("mismatches", figureMismatches);
+        if (issueSum != null) figureDetails.put("issue_sum", TemplateFillService.formatIndianCurrency(issueSum));
+        if (clauseTotal != null) figureDetails.put("demand_clauses", TemplateFillService.formatIndianCurrency(clauseTotal));
         results.add(new DraftCheckResult(
                 "CHECK_FIGURE_CONSISTENCY",
                 "block",
                 figuresConsistent,
-                Map.of("mismatches", figureMismatches)
+                figureDetails
         ));
 
         // 5. CHECK_NO_UNRESOLVED_PLACEHOLDERS (block): over client-facing sections (all but 13), flags
@@ -234,7 +303,9 @@ public class DraftCheckService {
             boolean is74 = noticeSection.matches(".*\\b74A?\\b.*");
             for (int secNum : new int[]{1, 2, 12, 14, 15}) {
                 String text = withoutFreeText(getSectionHtml(sections, secNum));
-                if (!is73 && SECTION_73_PROCEEDING.matcher(text).find()) {
+                // a Section 74 reply's fallback argument names Section 73 rightly; a Section 73 template does not
+                String for73 = is74 ? SECTION_73_FALLBACK.matcher(text.replaceAll("<[^>]+>", " ")).replaceAll(" ") : text;
+                if (!is73 && SECTION_73_PROCEEDING.matcher(for73).find()) {
                     problems.add("section " + secNum + " refers to Section 73 but the notice is under " + noticeSection);
                 }
                 if (!is74 && SECTION_74_PROCEEDING.matcher(text).find()) {

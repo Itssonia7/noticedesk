@@ -1382,8 +1382,425 @@ commit, one test (synthetic rows, invented names, allow-listed GSTINs; no live c
   held data that a later commit removed is green, like a push scan of the same head; a push still scans each new
   commit. Covered by the new `--range-diff` cases in `scripts/test_check_sensitive_data.sh`.
 
+## (b36) Hotfixes from the live PDF run of 13-11-2026 on `2879f38` (13-11-2026)
+
+Three defects seen in one live run (PDF runner, a real DRC-01 after a Section 65 audit). Each fix is one commit on
+`feature/v7-hotfix`, proved offline (stubbed HTTP server, mocked providers, recorded titles; no model call).
+
+- **Fix 1: the shortlist title pass crashed and the run silently paid for the rest.** Log:
+  `ShortlistTitleAgent (269 titles) ... anthropic error: HTTP 400 - "temperature is deprecated for this model"` (the
+  cheap title model, not in `anthropic.effort-models`, got the `temperature: 0` of (b27)), then
+  `produced no usable output; shortlist by labels only`, the matcher saw 17 cards and answered none on 8 of 9 grounds,
+  and the writers spent INR 83 on a notice that should have stopped.
+  - (a) `AnthropicLlmProvider`: the temperature field is never sent to a model known to reject it, and the rule is no
+    longer a hard-coded 4.x list: `KNOWN_NO_TEMPERATURE_MODELS` covers the 4.x families, the three 5-5 models and any
+    `-5-5` suffix; on top of that an HTTP 400 whose message names `temperature` as `deprecated` / `not supported`
+    (`isTemperatureRejection`: never a transient or fatal error) makes the provider retry the SAME request once without
+    the field and remember the model in-process (`LEARNED_NO_TEMPERATURE_MODELS`, static, shared by every instance), so
+    no later call sends it. Any other 400 is thrown as before, unretried.
+  - (b) **`matching.shortlist.ai-required`** (env **`SHORTLIST_AI_REQUIRED`**, default true). When the title pass is on
+    and available but fails or returns nothing usable, `IssueMatchingAgent.buildShortlist` throws
+    `ShortlistAiFailedException` (a `MatchingFailedException`, so every existing runner catch still works) BEFORE the
+    matching call; the live rig prints `STOPPED: shortlist title pass failed (<reason>); set SHORTLIST_AI_REQUIRED=off
+    to match by labels only`, then `Flags: [block:shortlist_ai_failed]`, records the notice as
+    `STOPPED (block:shortlist_ai_failed: <reason>)` and goes on to the next notice (no run stop, no abort). The reason
+    comes from `WriterCall` through a new optional `onFailure` consumer (budget refusal, exception class and message,
+    model refusal, "no usable output after retry (<validation error>)"); `ShortlistTitleAgent.pickCardsOutcome` returns
+    `Outcome(picks, failureReason)`, `pickCards` is unchanged for its other callers (dry run). With `ai-required=off`
+    the (b21) behaviour stays: labels only, `warn:shortlist_ai_skipped`. A title pass switched off
+    (`MATCHING_SHORTLIST_AI=false`), in stub mode or not wired is not a failure. An empty `card_ids` list is still a
+    valid answer.
+  - Tests: `AnthropicLlmProviderTest` (5-5 names and any `-5-5` suffix never get temperature, fixed or legacy; a 400
+    "temperature is deprecated" against a stubbed HTTP server -> one retry without the field, same max_tokens and
+    messages, model remembered, a later instance makes one request without it; "not supported" read the same way; an
+    unrelated 400 not retried and not remembered), `ShortlistTitleAgentTest` (default on; garbage twice -> stop with
+    the console line, two title attempts and no matching call; a call error -> stop naming the exception; a model
+    refusal and a budget refusal -> stop / failure reason; switch off -> labels only and the matching call made;
+    `Outcome` for a good answer and for an absent agent), `V7ShortlistInPipelineTest` (the exception passes through
+    the pipeline with no writer call; it is a `MatchingFailedException`; the runner's status line).
+
+- **Fix 2: stage template missing for an ordinary DRC-01.** The draft carried `FLAG_STAGE_TEMPLATE_MISSING: block`,
+  `[[MISSING: stage template for drc-01]]` and `Stage template: drc-01 | Section: Section 73`. Cause: the stage templates
+  are keyed by the PROCEEDING (`scn_73`, `scn_74`, `scn_74a`, `generic_scn`, `asmt_10`, `anti_profiteering`, `refund` ...;
+  the dev set in `seeds/dev/seed_reply_and_stage_templates_dev.sql`, the private 19 in `$PRIVATE_SEED_DIR/stage_templates`
+  under the same `stage` column), while triage labels the FORM: `StageDetector.detect(section, "DRC-01")` read the
+  provision only for an `scn*` / blank label and returned the label itself, so `ReplyAssemblyService` looked up
+  `drc-01`. The refund notice of (b24) worked because its label `refund` is a proceeding key.
+  - `StageDetector`: a label naming the SCN form or its origin (`DRC-01` / `drc_01` / `drc01`, `audit`, `ADT-01`; not
+    `DRC-01A`) is read like an SCN label: Section 74A / 74 / 73 -> `scn_74a` / `scn_74` / `scn_73`. Without such a
+    provision the label is kept (a real ADT-01 under Section 65 stays `audit`; a DRC-01 with no provision stays
+    `drc-01`), so the shortlist keys and the stage correction see nothing new in those cases.
+  - **`StageTemplateAliases`** (new, matching package, pure), applied in `ReplyAssemblyService.assembleReply` between
+    the detected stage and the template lookup, with the provision the draft names (`noticeSection`). Alias table
+    (keys matched lower case, `-` / space as `_`, leading zero of a form number dropped; a key that is not an alias is
+    looked up under its own spelling):
+
+    | detector / triage key | template stage |
+    |---|---|
+    | `scn_73` | `scn_73` |
+    | `scn_74` | `scn_74` |
+    | `scn_74a` | `scn_74a` |
+    | `scn`, `generic_scn` | `generic_scn` |
+    | `drc_01` (`drc-01`, `drc01`, `DRC 01`) | by the provision: 74A -> `scn_74a`, 74 -> `scn_74`, 73 -> `scn_73`; none / other -> `generic_scn` |
+    | `audit`, `adt_01` (SCN issued after a Section 65 audit) | by the provision as for `drc_01`; none / other -> `audit` (an ADT-01 is not an SCN) |
+    | anything else (`asmt_10`, `rfd_08`, `refund`, `drc_01a`, `anti_profiteering`, `appeal`, `unknown` ...) | itself |
+
+    **Fallback**: for the SCN family (`scn_73`, `scn_74`, `scn_74a`, `generic_scn`, `drc_01`, `audit`, `adt_01`) whose
+    exact template does not exist, the neutral `generic_scn` skeleton (no Section 73 / 74 wording) is used for Sections
+    08 / 12 / 15 with the new flag **`warn:stage_template_fallback`** (check `FLAG_STAGE_TEMPLATE_FALLBACK`, warn), a
+    Section 13 note and the line `Stage template: generic_scn (fallback: no scn_74a template[, detected drc-01])`. The
+    procedural options still follow the resolved stage (a DRC-01 under Section 73 offers the Section 73(10) limitation
+    check). Every other stage keeps the (b18) rule: placeholder + `block:stage_template_missing` (an appeal, a refund
+    rejection or a Section 171 notice must never get the SCN prayer); so does the SCN family when not even a
+    `generic_scn` template exists. An alias without a fallback shows as `Stage template: scn_73 (alias of drc-01)`.
+  - Tests: `StageAndParagraphHelpersTest` (DRC-01 / drc_01 / drc01 / audit / ADT-01 with Sections 73 / 74 / 74A; label
+    kept for Section 65, no provision, and DRC-01A), `StageTemplateAliasesTest` (the table as a parameterised test;
+    `describe` / `normalise`; assembly with the DEV stage templates read from the seed SQL: DRC-01 + Section 73 ->
+    the scn_73 prayer, checklist and 73(10) option, no flag; audit + Section 74 -> scn_74; scn keys unchanged; scn_74a
+    missing -> generic_scn with the warn flag and the note, never the block; DRC-01 without a provision -> generic_scn
+    as an alias; appeal / rfd_08 / anti_profiteering / asmt_10 / unknown still block; the SCN family without a
+    generic_scn template still blocks), `V7Stage3PipelineTest` (triage `DRC-01` + Section 73 through the pipeline:
+    scn_73 template, `CHECK_PROCEEDING_CONSISTENT` passes; `DRC-01` + Section 74 with no scn_74 template -> the generic
+    skeleton and `FLAG_STAGE_TEMPLATE_FALLBACK` warn; the existing "missing stage template is blocked" test unchanged).
+
+- **Fix 3: IndianKanoon live results unexplained.** Live statuses: Bharti Airtel, Suncraft Energy, Diya Agencies,
+  Hindustan Steel v State of Orissa and Brindavan Beverages NOT_FOUND; Safari Retreats and Mohit Minerals VERIFIED;
+  Mangalore Chemicals VERIFIED_PARTIAL. The offline matcher of (b27) accepts the real titles of every NOT_FOUND case, so
+  the first page of hits must not have carried them, and the log said nothing about what came back.
+  - (a) **Per-search log line** (`IndianKanoonClient.search`, INFO and an optional console sink that both live runners
+    set): `ik_search formInput="<exact query>" status=<HTTP> docs=<n> top5=[1. <title> | <docsource> | <publishdate>; ...]`;
+    on a non-200 status the line is written before the error is thrown. The agent adds one line per comparison:
+    `ik_compare case="<cited>" query="<query>" hits=<n> matched=#<position> "<title>"` or `matched=none`. Judgment
+    titles and cited names only; notice text never reaches either line.
+  - (b) **The call as documented**: `POST https://api.indiankanoon.org/search/?formInput=<query>&pagenum=0`, header
+    `Authorization: Token <token>`, no body; `IndianKanoonClient.searchUrl` encodes the query exactly once with
+    `URLEncoder` ("v." and "vs" pass unchanged, "&" -> `%26`, a space -> `+`; decoding once gives the query back, no
+    `%25`); `parseDocs` reads `docs[].tid / title / docsource / publishdate` (a missing `tid` -> null, missing text ->
+    empty). Verified offline against a stub HTTP server with an answer in the live shape (extra fields such as
+    `headline` / `numcites` ignored). Nothing was wrong in the request form itself.
+  - (c) **Every hit is compared** (`firstMatchingHit`): the whole first page (10 hits, so at least the top 5) in order,
+    the first title that names the case wins and its position is logged; the legacy v6 path (`searchIndianKanoon`) now
+    takes the first of the top 5 whose title matches instead of blindly the first hit (the first hit when none does, as
+    before).
+  - (d) **Second, shorter search for a long name** (`shortQuery`): when the first search finds no matching title and the
+    cited name has at least `LONG_NAME_TOKENS` (7) tokens as searched, one more search is made with the first two
+    significant words of each party (`partyWords`: suffixes, "M/s", "and others", brackets and the reporter dropped,
+    abbreviations expanded), e.g. `bharti airtel union india` for "Bharti Airtel Ltd v. Union of India",
+    `hindustan steel state orissa`, `suncraft energy assistant commissioner`. It is a second priced call (`ik_calls`,
+    the usage row, the notice budget) made only then, subject to the call cap and the cost cap (the NOT_FOUND details
+    then say "no second search (IK call cap reached / per-notice cost cap)"); a short name ("Diya Agencies v. State Tax
+    Officer", 6 tokens) gets no second search. NOT_FOUND details now name the hit counts and the queries: "No judgment
+    with this case name among the 10 hit(s) for "..." and the 10 hit(s) for "..."".
+  - (e) `CitationCheckRunnerTest` (live, `ENABLE_E2E_TESTS=true` + `INDIANKANOON_API_TOKEN`) prints the per-search and
+    per-comparison lines before the results, so a rerun of the eight live cases shows exactly what IndianKanoon returned
+    for each query; `V7LiveRig` prints the same lines in the PDF / notice runs.
+  - Working hypothesis for the live rerun to confirm or refute: the first page of a free-text search for a much-cited
+    case is dominated by later judgments that QUOTE it (full-text relevance), so its own title is not among the ten;
+    the logged titles will show it. If so, the next step is a title-restricted query form, tried live before it is
+    trusted (see the lesson below), not another offline change.
+  - Tests: `IndianKanoonClientTest` (new: URL form and single encoding; a stubbed server records the POST, path, query
+    and token header; the seven docs of a live-shaped answer are read, missing fields included; the log line lists the
+    first five titles only; HTTP 500 logged then thrown, 401 fatal; `parseDocs` / `describeTop` / `note`),
+    `CitationNameMatchingTest` (`shortQuery` for the live names and null for short / one-party names; the matching
+    title at position 6 of the hits is taken and no second search is made; a long name whose first page has five other
+    Bharti / Airtel / Union cases gets the shorter second search, matched at its position 2, `ik_calls` 2; no second
+    search for a short name; both searches missing -> NOT_FOUND naming both queries; call cap 1 -> no second search,
+    reason named). The existing call-count assertions (`times(5)` / `times(6)` in the citation-limit tests, the
+    cost-cap and auth tests) pass unchanged because their names are short.
+
+- **Lesson (live-run rule)**: **any change to a live call needs one live smoke run before it is trusted.** All three
+  defects were in code paths that every offline test passed: the temperature field was right for the models the tests
+  named and wrong for the one the run used; the stage key was right for every triage label the tests used and wrong
+  for the one triage actually produced; the citation matcher was right on recorded titles and blind to what the API
+  actually returned. Before the next full run: `LIVE_SMOKE=true` on one notice with the cheap models, then
+  `CitationCheckRunnerTest` on the eight live cases (`CITATION_CHECK_LIST`), and read the new `ik_search` /
+  `ik_compare` lines and the `Stage template:` line of the summary before trusting a status.
+
+## (b37) Shortlist title pass asks for at most N ranked cards (15-11-2026)
+
+Prompt `shortlist_titles_v1` v1.3: "Name AT MOST {{max_names}} cards", N = `title-max-cards` + 5 (20 by default, 40 when
+the cap is 0), substituted in the cached system prompt; the live run of 15-11 named 24-48 ids and once hit max_tokens.
+
+## (b38) Writer max_tokens 6000 / 10000 so the cost cap reserves a realistic worst case (16-11-2026)
+
+- **Live finding** (synthetic Section 74 notice): `[call-refused] step=partial_drafting max_tokens=16000 output_INR=14.08
+  worst_case_INR=15.10 spent_INR=11.93 cap_INR=24.8552`. Two partial-drafting calls that would have cost about INR 2
+  each were refused and their issues left blank, because the hard cap reserved 16,000 output tokens per writer call.
+- **Defaults** `max-tokens-partial-drafting`, `-new-issue`, `-high-stakes`: 16000 -> **6000**, retries 24000 ->
+  **10000** (application.yml and the `AppProperties` fallbacks; the `LLM_MAX_TOKENS_*` env overrides unchanged). A
+  per-issue writer draft is about 1,500 to 3,000 output tokens; no recorded per-issue writer output above 6,000 was
+  found in the history (the 6-12K figure in `2492e61` was the retired single-call 15-section drafter). The cap is
+  still a hard cap; a max_tokens stop is still retried once at the retry cap.
+- The pipeline note for a refused writer call already names the reason ("AI writer call not made (per-notice cost
+  cap: worst case of this call INR x + spent INR y exceeds the cap of INR z); left to the partner"); kept and tested.
+- Tests: `WriterMaxTokensDefaultsTest` (yml and Java defaults; the live-run case refused at 16000 and allowed at the
+  new default; cap still refuses, plain-words reason). Existing tests that encoded the old defaults:
+  `WriterStopReasonTest` expects 6000 / 10000; `HardCostCapTest` default assertion 16000 -> 6000 (still refused),
+  its retry test and `CacheAwareCostEstimateTest.writerPrefix_*` pin 16000 / 24000 explicitly (their cap arithmetic
+  is about the retry / cache, not the default).
+
+## (b39) Total demand checked by code against the notice's demand clauses and the issue amounts (16-11-2026)
+
+- **Live finding** (synthetic Section 74 notice, now `src/test/resources/synthetic/notice_s74_vindhya.txt`): the
+  executive and client summaries said "Total Demand Amount: Rs 4,49,46,680"; para 8 demands ITC Rs 34,71,680 + IGST
+  Rs 10,23,000 = Rs 44,94,680, and CHECK_FIGURE_CONSISTENCY passed.
+- **Root cause**: the total is the matcher's `total_demand_amount` (a model output), copied unchecked into
+  `MatchedNoticeInfo` and printed by `ReplyAssemblyService`; the amount formatter and the anonymiser were checked and
+  leave the figures intact. Nothing reconciled it with the notice text or the issues, and the figure check only looked
+  for each issue amount in the text.
+- **Fix**: `DemandTotals` reads the notice's demand clauses ("show cause ... why (i) ... Rs X ... demanded"; one amount
+  per clause; interest / penalty / late-fee clauses left out) and sums the demand-issue amounts (incomplete when one
+  lacks an amount). `V7DraftingPipelineService.applyHeaderFacts` sets the total from the demand clauses when present
+  (else the matcher's, else the issue sum); a matcher figure more than 1% away is replaced, with a partner note and
+  `warn:total_demand_corrected`.
+- **CHECK_FIGURE_CONSISTENCY** (block) now also compares every stated total (notice block and each "Total Demand
+  Amount" / "Total Amount Demanded" in the reply) with the issue sum and, with the notice text (new
+  `runAllChecks(..., noticeText)` overload, used by the pipeline), the demand clauses; > 1% apart fails. Details list
+  `issue_sum` / `demand_clauses` (golden drafts 06, 07, 10 regenerated for these two detail fields only; still PASS).
+- **Prayer**: the stage template's `{{issue.amount_tax}}` (and `{{notice.total_demand_amount}}`) is filled with the
+  verified total tax demand (`DemandTotals.verifiedTotal`: demand clauses, else a stated total the issue sum confirms).
+- Tests: `TotalDemandVerificationTest` (6; test fixture `SyntheticS74Notice`).
+
+## (b40) DIN / RFN check no longer fooled by a blank placeholder (16-11-2026)
+
+- **Live finding**: the synthetic Section 74 notice reads `DIN: [____________________]` and the code check reported
+  `din=ok (central-tax document dated 29.11.2024 carries a DIN)`. The matcher's `din` value was checked first and any
+  8-character token with a digit (a date such as "29-11-2024" qualifies) counted as a DIN.
+- **Fix** (`DefectChecker.din` / `looksLikeDinValue`): a DIN / RFN is present only when a real identifier follows the
+  label: up to the next label ("Date", "C.No.", "Ref") or wide gap, without enclosing brackets, only letters, digits,
+  single spaces, '-' and '/', at least 15 letters / digits and at least half of them digits (a CBIC DIN has 20, a
+  portal RFN 15; the anonymiser's DIN placeholder still qualifies). Blank brackets, underscores, dots, dashes, "NIL",
+  "N/A", a date or a file number are absent. The document's own DIN / RFN line decides first (a label alone on its
+  line takes the next line); the matcher's value counts only when it is DIN-shaped and either the document has no
+  DIN line (cut off by the text layer, as before) or the value is printed elsewhere in the document. An RFN-only
+  document reads "carries an RFN".
+- Tests: `DinPlaceholderCheckTest` (6: the live notice with null / placeholder / date / file-number matcher values,
+  blank brackets, underscores, NIL, N/A, dashes, dots, a real-looking DIN, a split-line DIN, RFN-only, the matcher
+  value rules). Existing `DefectCheckerTest` unchanged and passing.
+
+## (b41) Template variables filled in the document lists, annexure index and client list (16-11-2026)
+
+- **Live finding**: `issue.scrip_type` (MEIS) was filled in the issue body, but Sections 10 (documents enclosed), 11
+  (annexure index) and 14 (client document list) printed `{{issue.scrip_type}}`; CHECK_NO_UNRESOLVED_PLACEHOLDERS
+  failed.
+- **Cause**: `TemplateFillService.fillTemplateForIssue` filled the blocks and the summary line but passed the
+  template's `documents` (and `procedural_objection_options`) through raw.
+- **Fix**: both lists are filled from the same context map as the body (`fillList`); a list variable the template
+  does not declare is still filled from the map (no "template bug" exception for a list item), and a missing value
+  prints the body's `[[MISSING: ...]]` marker and is added to the issue's missing variables.
+- Tests: `TemplateListVariablesTest` (2: documents / options filled, missing marker; Sections 10, 11, 14 carry
+  "MEIS" and no `{{`, placeholder check clean).
+
+## (b42) CHECK_PROCEEDING_CONSISTENT ignores the standard Section 74 -> 73 fallback (16-11-2026)
+
+- **Live finding**: the check failed with "section 12 refers to Section 73 but the notice is under Section 74" because
+  the Section 74 prayer rightly says "HOLD that Section 74 is not invocable ... and that the matter, if at all, falls
+  under Section 73".
+- **Fix** (`DraftCheckService.SECTION_73_FALLBACK`): for a notice under Section 74 / 74A, mentions of Section 73 inside
+  the fallback argument are removed before the Section 73 test: "falls (if at all) under / within Section 73", "if at
+  all / at best / at most / only ... under Section 73", "Section 73 and (but) not Section 74", "invoke Section 73",
+  "re-determined ... under Section 73", "not under Section 74 but under Section 73" (with "(1)" and "of the CGST Act,
+  2017" variants). Any other Section 73 mention in Sections 01 / 02 / 12 / 14 / 15 still fails, as does a `scn_73`
+  stage key for a Section 74 notice. Section 73 notices unchanged.
+- Tests: `ProceedingFallbackCheckTest` (3: live prayer and six fallback phrasings pass; a Section 73 SCN prayer, the
+  scn_73 stage and a prayer mixing both still fail; Section 73 notices unaffected).
+
+## (b43) Anonymiser residual check: GST / legal form vocabulary is not a residual (16-11-2026)
+
+- **Live finding**: the self-check reported `residual: 1 (caps-phrase-2-words)` on the synthetic Section 74 notice (no
+  client data left): the phrase was "BENGALURU SOUTH" of "BENGALURU SOUTH COMMISSIONERATE" (the office word is trimmed
+  from the run, leaving city + compass word). Earlier synthetic notices: "RCM GTA" (and "MEIS SCRIPS", "ROD TEP" read
+  as names too; "NOW THEREFORE" and "RCM IGST" were already excluded).
+- **Fix** (`NoticeAnonymiser.isFormVocabulary`, residual check only): an upper-case phrase made only of form
+  vocabulary (`RESIDUAL_FORM_WORDS`: NOW, THEREFORE, SHOW, CAUSE, RCM, GTA, IGST, CGST, SGST, UTGST, ITC, SCN, DIN, RFN,
+  DRC, GSTR, HSN, SAC, CIF, FOB, MEIS, RODTEP, SEIS, CBIC, GST, BHAVAN, COMMISSIONERATE, JOINT / ADDITIONAL / DEPUTY /
+  ASSISTANT, CENTRAL, STATE, TAX, scrip / freight / customs and appellate terms), the existing stop words and
+  connectors, or a known city / State followed by compass / zone words ("BENGALURU SOUTH", "DELHI WEST II"), is not
+  counted. The new words are deliberately NOT added to `BUSINESS_STOP_WORDS`, which also stops the anonymiser itself:
+  "GTA LOGISTICS PRIVATE LIMITED" is still replaced. Strict mode logic unchanged (it reads the same residual total).
+- Tests: `ResidualFormVocabularyTest` (4: the synthetic notice anonymises with residual 0; form phrases give 0; real
+  names in capitals, including ones holding a form word, still count; the anonymiser still replaces such a name).
+
+## (b44) Filing layout, part 1: reply structure and review sheet (16-11-2026)
+
+Partner-approved reference layout (agreed 16-11-2026 from the notice 03 draft). The 15 draft sections stay the data
+model (checks, storage, golden drafts unchanged); a new layout layer (`service/layout`) lays them out for filing.
+
+- **Metadata** (`LayoutMeta`): the assembly writes one HTML comment at the end of Section 13 (`<!--nd-layout {...}
+  nd-layout-->`, '<', '>' and '-' escaped so comment strippers remove it whole) with the letter header (officer and
+  office from the notice's "OFFICE OF THE ..." heading or signature block, the client's address under "To,", via
+  `NoticeLetterHead`), a plain title and amount per issue (the notice's own issue heading of the issue's first
+  paragraph, else a title for a code-found defect, else "Demand under" the legal section), why an issue has no draft
+  (e.g. "AI draft skipped, cost cap"), and the stance of every notice paragraph with the issues that answer it. A
+  stored draft without the comment still lays out from its headings.
+- **Reply** (`ReplyLayoutBuilder`): letterhead placeholder, date, To, From (name, address, GSTIN), bold subject with
+  reference, date, section and period, salutation, one opening paragraph; 1. Background (Section 03); 2. Summary table
+  No. | Ground | Amount (right-aligned, total row) | Company's position; 3. Issue-wise reply: "Issue N: <title> (Rs
+  <amount>)" with "Facts" (04) and "Legal submissions" (06), paragraphs 3.1, 3.2 ... continuous (old "para 4.x"
+  references renumbered; "Section 04" style references become "Part 3"); an issue with no grounds block still shows
+  its legal submissions; a skipped draft reads "[Partner to draft: the AI draft for this issue was skipped (cost
+  cap)]"; 4. Procedural objections (defect issues); 5. Para-wise reply table reading "Denied. See the reply to Issue
+  N." / "Admitted." / "Noted." from the stance (no paragraph numbers, so an issue with an empty grounds block no
+  longer shifts later references, and "4.7 and 4.7" cannot occur); cross-examination only when requested;
+  annexures table; prayer as (a), (b), (c) (the stage template's wording, split at its clauses, not reworded);
+  signature block. "Issue #", section numbers, card / template ids, flag names and costs never appear.
+- **Placeholders** (`ReplyLayout.humanise`): [[MISSING: date_of_receipt]] -> [date of receipt], label map for
+  awkward names (rule86b_exception -> [which exception]), [[VERIFY: x]] -> [VERIFY: x], [[PARTNER: x]] -> [x],
+  {{issue.scrip_type}} -> [scrip type]; ungrouped rupee amounts in Indian format (Rs 1,12,00,000).
+- **Internal review sheet** after a page break, titled "INTERNAL REVIEW SHEET - NOT FOR FILING": A. items to fill
+  (table: item | where needed), B. points for the partner (template / drafting notes, code checks that need a
+  decision such as the DIN finding, citations marked VERIFY, facts to confirm with the client per issue, procedural
+  options, documents to collect), C. filing checklist (Section 15 items).
+- **Outputs**: the runners' draft `.txt` is the layout (`ReplyLayoutText`); the developer check table (check names,
+  PASS / FAIL, flag ids) moves to the run summary (`checkTableLines`), not the draft. Word export: (b45).
+- Tests: `ReplyLayoutTest` (7: section order and page break, no "Issue #" / "Section 0x" / raw {{ }} / [[ ]] /
+  internal text in the reply, headings with titles and amounts, empty-grounds issue, skipped draft, continuous
+  numbering and renumbered references, para-wise references point to existing headings, short placeholders and Indian
+  numbers, letter addressee, summary table, review sheet without the developer table, a stored draft without the
+  metadata).
+
+## (b45) Filing layout, part 2: Word export (16-11-2026)
+
+- `DocxExportService.renderReplyDocx(layout, includeReview)` (Apache POI, already in the project): A4 (11906 x 16838
+  twips, 2.54 cm margins), Times New Roman 12 throughout, justified body, Part headings bold with a thin rule under
+  them, issue headings bold, sub-headings bold italic, numbered paragraphs ("3.1", "(a)") with a hanging indent,
+  tables with a light grey (D9D9D9) repeated header row, proportional column widths and right-aligned amounts, every
+  placeholder bold on yellow, "Page X of Y" footer (PAGE / NUMPAGES fields), and the internal review sheet after a
+  page break.
+- **Export endpoint** (`DraftController`): "reply" / "internal" give the reply plus the review sheet; "filing" gives
+  the reply only; "client" keeps the previous client-summary document. The runners' `<id>_draft.docx` is the same
+  layout, every text restored (`ReplyLayout.mapText`); the old section-by-section Word output is kept as
+  `V7LiveRig.restoredSectionsDocx`.
+- The subject line reads "Reply to the Notice ..." when the notice type is unknown (never a raw marker).
+- Tests: `ReplyDocxExportTest` (3: page size, font and footer fields; Part rule, justified hanging-indent paragraph,
+  grey header row, right-aligned amount, bold yellow placeholders, no raw markers; review sheet after a page break and
+  absent from the filing copy). `V7PdfPrivacyPipelineOfflineTest`: its cover-sheet assertion ("name · PAN: ...") is
+  replaced by the From block of the reply letter (the approved layout has no PAN cover sheet); the restored GSTIN and
+  no-anonymised-PAN assertions are unchanged, and a no-raw-marker assertion is added.
+
+## (b46) Figure check: late fee, interest and penalty kept apart from the tax demand (16-11-2026)
+
+- **Live finding** (v7 at `c82df8b`, synthetic Section 73 audit notice, now `src/test/resources/synthetic/notice_s73_yamuna.txt`):
+  CHECK_FIGURE_CONSISTENCY failed (block) with "Total demand Rs 11,09,570 differs from the sum of the issue amounts Rs
+  11,68,630". Clause (a) demands tax / ITC of Rs 11,09,570 for Objections 1-4 and 6; the matcher's Objection 5 issue
+  carried Rs 59,060 = late fee Rs 17,800 (Section 47) + interest Rs 41,260 (Section 50), and the issue sum added it.
+- **Fix** (`DemandTotals`): each issue amount is classified (`components`) as tax / ITC, late fee, interest or penalty:
+  first from the issue's notice paragraph (an amount equal to a figure the paragraph labels "late fee" / "interest" /
+  "penalty", or to their sum, is split into them), else from the legal section (47 late fee, 50 interest, 122 / 123 /
+  125 / 127 and 73(9) / 74(9) penalty; several non-tax sections = an unsplit mix), else tax. The tax total compared with
+  the demand clauses is the tax part only (`sumOfIssueAmounts(issues, noticeText)`; a non-tax issue without an amount no
+  longer makes the sum incomplete). The late fee / interest / penalty figures of the demand clauses
+  (`nonTaxDemandClauses`, each with the section after it) are compared with the same kind in the issue amounts
+  (`nonTaxMismatches`, same check, block, 1%); not compared when a kind is not stated or an issue is an unsplit mix.
+  The 1% tolerance and block severity for a tax mismatch are unchanged (the (b39) 10x test still passes).
+- **Summary table**: the total row reads "Total tax demand"; below it, one row per stated late fee, quantified interest
+  and penalty ("Late fee under Section 47 Rs 17,800", "Penalty proposed under Section 73(9) Rs 1,10,957", "Penalty
+  proposed under Section 125 Rs 1,50,000"), from `LayoutMeta.demandRows` (new field; a stored draft without it shows
+  none).
+- Tests: `NonTaxDemandFigureTest` (5: the live split, with and without a legal section, a tax issue whose paragraph
+  mentions interest stays tax; demand-clause figures and sections; the live case passes; a 10x tax amount still blocks
+  and a wrong late fee is caught on its own; the summary-table rows). Test fixture `SyntheticS73Notice`.
+
+## (b47) Template variable values must fit the variable's kind (16-11-2026)
+
+- **Live finding** (same run): `issue.late_fee_status` was "read from the document" as 17800 and the reply printed "late
+  fee under Section 47 — which the noticee 17800" and "which stands 17800". The variable step's hint for the name said
+  "an amount in rupees ... digits only" because the name holds "fee".
+- **Fix** (`TemplateVariableKinds`): templates declare names only (no type), so the kind comes from a declared type when
+  one is given (`kindOf(name, declared)`: text / amount / date / identifier / any), else from the name: `_status`,
+  `_position`, `_exception`, `_type`, `_reason`, `_basis`, `_plea`, `_nature` TEXT; `_amount`, `_value`, `_tax` AMOUNT;
+  `_date` DATE; `_no`, `_number` IDENTIFIER; else not checked. TEXT must not be a bare number or rupee amount; AMOUNT and
+  DATE must carry a digit; IDENTIFIER a letter / digit and at most 8 words. Checked twice before substitution: in
+  `V7DraftingPipelineService.extractTemplateVariables` (the value is not merged into the facts; note "Issue #n: variable
+  rejected: issue.late_fee_status expected text ..."; flag `warn:template_variable_rejected`, listed in the run summary's
+  Flags line) and in `TemplateFillService.fillTextPlaceholders` (any source, e.g. a matcher fact; block flag
+  `rejected_<name>`). A rejected value is treated as not found: `[[MISSING: late_fee_status]]`, shown as "[late fee
+  status]" and listed under "A. Items to fill before filing". `TemplateVariableAgent.hintFor` asks a TEXT variable for "a
+  few words ..., never a number or amount" (other hints unchanged).
+- Tests: `TemplateVariableKindTest` (4: kinds and fits; the live value rejected end to end, placeholder in the reply and
+  the item to fill; "has been paid" filled; the fill guard on a matcher fact).
+
+## (b48) Issue titles: the objection's own heading, one sentence, unique, never the client's name (16-11-2026)
+
+- **Live finding** (same run): "Issue 1: The records of M/s Yamuna Textile Mills Private Limited ("the noticee") for FY
+  2021-22" (issue 1 also cited the narrative intro, para 1), "Issue 7: Objection 6: Short payment of tax owing to
+  GSTR-3B of September 2021. The GSTR-3B" (cut mid-sentence; the "Objection N:" prefix was not removed), and two issues
+  both titled "Objection 5: Late filing of returns".
+- **Fix** (`IssueTitles`, used by `ReplyAssemblyService.layoutMeta`; one title feeds both the summary table's Ground
+  column and the issue heading): the notice's own heading of the issue's paragraph, its "Objection N:" / "Issue No. N:"
+  / "Para N" / "Ground N" / "Point N" prefix removed; only the heading sentence (it ends at the first full stop that ends
+  a sentence: not after "No.", "Rs.", "u/s.", "Sl.", "viz.", initials, decimals; the next sentence never included);
+  capped at about 90 characters at a word boundary, no ellipsis, never ending on a joining word. A paragraph without a
+  heading prefix is used only when its first sentence is short and the paragraph carries an amount or an allegation, so
+  a narrative intro ("The records of ... were audited") is never a title. Fallbacks: the matched card's catalogue title
+  (looked up by card id; none without a database), the matcher's label, a code-found defect's title, "Demand under" the
+  legal section. A title holding the client's name (or its first word) is not used. Titles are unique (`unique`):
+  issues sharing a title get " - " and a qualifier from their legal section / kind ("Late filing of returns - late fee
+  and interest (Sections 47 and 50)", "Late filing of returns - penalty under Section 125"); still equal -> " (part N)".
+- Tests: `IssueTitlesTest` (4: the seven live titles in the headings and the Ground column, no client name, no
+  "Objection"; abbreviations, sub-sections and the 90-character cap; narrative intro rejected; card title / legal
+  section fallbacks; numbered duplicates).
+
+## (b49) Internal review sheet: VERIFY items located, CONFIRM facts once, developer lines in the run summary (16-11-2026)
+
+- **Live finding** (same run, internal review sheet only): "Citations marked VERIFY" printed a bare "[VERIFY]"; "Facts to
+  confirm with the client" repeated the same CONFIRM facts up to three times (the items list, the partner points via the
+  "Issue #n fact to confirm with the client" note lines, and the client-facts list); the "Catalogue shortlist: ..."
+  line, "Code defect checks: ... =ok ..." with every check ok, "Template variables the document does not state ..." and
+  per-issue "template variables read from the document: ..." lines were partner points.
+- **Fix** (`ReplyLayoutBuilder.review`; the reply part is unchanged):
+  - **Citations marked VERIFY**: one item per marker, "Issue N, para x.y: <the cited authority>" (a case name "A v. B
+    (year)", else a circular / notification number, else the marker's own text when specific, else the sentence),
+    trimmed to about 150 characters (`verifyItems`). Citation-status notes stay in the list.
+  - **Facts to confirm with the client**: each fact once (normalised), grouped by issue ("Issue 2: ..."), merged from the
+    reply's [CONFIRM: ...] (by the issue heading it sits under), the writers' assumed-fact note lines, the internal
+    note's marker list (its "(severity: warn)" suffix removed) and the card's client-confirmation list of each matched
+    issue. The "fact to confirm" note lines are no longer repeated among the partner points; the [CONFIRM] rows of "A.
+    Items to fill before filing" are unchanged.
+  - **Developer lines** (`isDeveloperLine` / `developerNotes`) leave the review sheet and go to the run summary file only
+    (`V7LiveRig`: "Developer note: ..." lines after the check table): the catalogue shortlist line, a code defect check
+    line whose checks are all ok (a line with a defect keeps only the defect checks, same wording), the template
+    variables not stated / read / rejected lines. The cost-cap writer point is reworded: "Issue N was not drafted because
+    the per-notice cost limit was reached; partner to draft." (call-count refusals: "... the per-notice limit on AI calls
+    was reached ..."); the technical line goes to the run summary.
+- Tests: `ReviewSheetCleanupTest` (4: VERIFY items with issue, para and authority, no bare marker; CONFIRM fact once,
+  grouped, merged with the card list, still in A; developer lines only in the run summary and the reworded cost-cap
+  point; a defect code-check line keeps only the defect). `ReplyLayoutTest` unchanged and passing.
+
+## (b50) Letter and summary-table cosmetics (Word and .txt) (16-11-2026)
+
+- **Live finding** (same run): no blank line between the Date line, the To block and the From block; the office line
+  could break after "CGST Division -"; the summary table's "No." header wrapped and amounts wrapped.
+- **Fix**: new layout styles `LETTERHEAD` (centred in Word) and `DATE` (right-aligned in Word); an empty letter line
+  after the Date line and before "From," (a blank line in the .txt and in Word). `NoticeLetterHead.joinDashBreaks`: in
+  the notice head (before "To,"), a line ending in a spaced "-" / "–" is joined to the next ("OFFICE OF THE ASSISTANT
+  COMMISSIONER, CGST DIVISION -" + "OKHLA" -> "The Assistant Commissioner, CGST Division - Okhla"); an amount ending
+  "/-" is never joined. Word: the dash in a letter line is wrapped in non-breaking spaces. Summary table (Word): No. 7%,
+  Ground 35%, Amount 16% (right-aligned), Company's position 42%; fixed table layout with a matching grid in twips;
+  the Amount column and the No. column do not wrap.
+- Tests: `LetterAndTableCosmeticsTest` (2: .txt blank lines and the whole office line, also from a text layer broken
+  after the dash, "/-" not joined; docx letterhead centred, Date right, blank paragraphs, the To block text, column
+  widths 7 / 35 / 16 / 42, no-wrap amount and No. header, fixed layout and grid). `ReplyLayoutTest`,
+  `ReplyDocxExportTest` unchanged and passing.
+
 ## (c) Verification
 
+- Offline unit suite (`mvn test`): **731 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b50).
+- Offline unit suite (`mvn test`): **729 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b49).
+- Offline unit suite (`mvn test`): **725 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b48).
+- Offline unit suite (`mvn test`): **721 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b47).
+- Offline unit suite (`mvn test`): **717 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b46).
+- Offline unit suite (`mvn test`): **712 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b45).
+- Offline unit suite (`mvn test`): **709 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b44).
+- Offline unit suite (`mvn test`): **702 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b43).
+- Offline unit suite (`mvn test`): **698 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b42).
+- Offline unit suite (`mvn test`): **695 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b41).
+- Offline unit suite (`mvn test`): **693 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b40).
+- Offline unit suite (`mvn test`): **687 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b39).
+- Offline unit suite (`mvn test`): **681 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b38); 678 on `050a36f` before.
+- Offline unit suite (`mvn test`): **677 tests, 0 failures, 0 errors, 2 skipped** (the env-gated shortlist dry run
+  and the env-gated PDF runner) on 13-11-2026 after (b36), the Spring context test included (no Postgres in the
+  container). Per fix: 626 after fix 1, 669 after fix 2, 677 after fix 3; 617 on `2879f38` before.
 - Offline unit suite (`mvn test`): **617 tests, 0 failures, 0 errors, 2 skipped** (the env-gated shortlist dry run
   and the env-gated PDF runner) on 29-10-2026 after (b35), the Spring context test included (no Postgres in the
   container). The two deleted batch runners contributed one test each; `GstCorpusMatcherServiceTest` and

@@ -19,6 +19,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import com.noticedesk.api.service.layout.LayoutMeta;
+import com.noticedesk.api.service.layout.NoticeLetterHead;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -148,8 +150,32 @@ public class ReplyAssemblyService {
         MatchedNoticeInfo noticeInfo = matchingResult != null ? matchingResult.notice() : null;
         List<MatchedIssue> matchedIssues = matchingResult != null && matchingResult.issues() != null ? matchingResult.issues() : List.of();
 
-        String normalizedStage = stageName != null && !stageName.isBlank() ? stageName.toLowerCase().trim() : StageDetector.UNKNOWN;
+        String detectedStage = stageName != null && !stageName.isBlank() ? stageName.toLowerCase().trim() : StageDetector.UNKNOWN;
+        // the matcher's provision before the notice record's; an order / letter / intimation is never called an SCN
+        String noticeSec = noticeSection(matchingResult, input);
+        // the detector key (DRC-01, audit, scn_73 ...) -> the template stage; a missing SCN-family template falls back
+        // to the neutral generic_scn skeleton with a warn flag, any other stage keeps the placeholder + block
+        StageTemplateAliases.Resolution stageRes = StageTemplateAliases.resolve(detectedStage,
+                noticeSec.startsWith("[[MISSING") ? null : noticeSec);
+        String normalizedStage = stageRes.templateStage();
+        String stageTemplateLabel = stageRes.describe();
         StageTemplate stageTpl = loadStageTemplate(normalizedStage);
+        if (stageTpl == null && stageRes.fallbackStage() != null) {
+            StageTemplate fallback = loadStageTemplate(stageRes.fallbackStage());
+            if (fallback != null) {
+                stageTpl = fallback;
+                stageTemplateLabel = stageRes.fallbackStage() + " (fallback: no " + normalizedStage + " template"
+                        + (stageRes.aliased() ? ", detected " + stageRes.detectorKey() : "") + ")";
+                addOnce(assemblyFlags, StageTemplateAliases.FLAG_FALLBACK);
+                notes.add("Stage template: no '" + normalizedStage + "' template exists; the generic show cause reply skeleton ('"
+                        + stageRes.fallbackStage() + "') was used for the prayer, the filing checklist and the cross-examination"
+                        + " request. Review Sections 08, 12 and 15 for the proceeding's own wording.");
+                log.warn("stage_template_fallback detected={} template_stage={} used={}", stageRes.detectorKey(), normalizedStage,
+                        stageRes.fallbackStage());
+            }
+        } else if (stageRes.aliased()) {
+            log.info("stage_template_alias detected={} template_stage={}", stageRes.detectorKey(), normalizedStage);
+        }
 
         Map<Integer, FilledTemplateResult> templateMap = new HashMap<>();
         if (filledTemplates != null) {
@@ -159,8 +185,6 @@ public class ReplyAssemblyService {
             }
         }
 
-        // the matcher's provision before the notice record's; an order / letter / intimation is never called an SCN
-        String noticeSec = noticeSection(matchingResult, input);
         StageResolver.DocumentKind docKind = documentKind(input);
         String docLabel = isNonScn(docKind) ? docKind.label() : "Notice";
         if (noticeSec.startsWith("[[MISSING")) {
@@ -306,8 +330,9 @@ public class ReplyAssemblyService {
         rawSections.add(new AssembledSection(4, "04 Issue-wise Response", sec04.toString()));
 
         // ---------------------------------------------------------------- Section 05
+        List<LayoutMeta.ParaMeta> paraMetas = new ArrayList<>();
         rawSections.add(new AssembledSection(5, "05 Para-wise Reply",
-                buildParaWiseReply(matchingResult, input, matchedIssues, ai, missingMarkers, assemblyFlags, notes)));
+                buildParaWiseReply(matchingResult, input, matchedIssues, ai, missingMarkers, assemblyFlags, notes, paraMetas)));
 
         // ---------------------------------------------------------------- Section 06
         StringBuilder sec06 = new StringBuilder();
@@ -394,6 +419,15 @@ public class ReplyAssemblyService {
                 stageVars.put("notice.refund_amount", refundAmount);
             }
         }
+        if (!refundNotice) {
+            // the prayer's "proposed demand of Rs {{issue.amount_tax}}": the total tax demand when code can verify it
+            java.math.BigDecimal verified = DemandTotals.verifiedTotal(noticeInfo, matchedIssues,
+                    input != null ? input.noticeOcrExcerpt() : null);
+            if (verified != null) {
+                stageVars.put("issue.amount_tax", TemplateFillService.formatIndianCurrency(verified));
+                stageVars.put("notice.total_demand_amount", TemplateFillService.formatIndianCurrency(verified));
+            }
+        }
         String sec12Body;
         if (refundNotice) {
             // a refund notice's prayer names its grounds and amounts; the stage template's generic prayer is not used
@@ -411,7 +445,7 @@ public class ReplyAssemblyService {
         StringBuilder sec13 = new StringBuilder();
         sec13.append("<h3>Internal Partner Review Note</h3>");
         sec13.append("<p><strong>Notice:</strong> ").append(noticeInfo != null && noticeInfo.noticeNumber() != null ? noticeInfo.noticeNumber() : "N/A")
-             .append(" | Stage template: ").append(normalizedStage).append(" | Section: ").append(noticeSec).append("</p>");
+             .append(" | Stage template: ").append(stageTemplateLabel).append(" | Section: ").append(noticeSec).append("</p>");
         sec13.append("<p><strong>Matched Issues & Templates:</strong></p><ul>");
         for (MatchedIssue issue : matchedIssues) {
             FilledTemplateResult ft = templateMap.get(issue.issueNo());
@@ -504,6 +538,8 @@ public class ReplyAssemblyService {
             sec13.append("</ul>");
         }
         sec13.append("<!-- CHECK_RESULTS_PLACEHOLDER -->");
+        sec13.append(layoutMeta(input, noticeInfo, matchedIssues, substantiveIssues, defectIssues, ai, docLabel, docKind, noticeSec,
+                noticeRef, noticeDate, gstin, clientName, fy, fyPhrase, taxPeriod, refundNotice ? null : totalDemand, paraMetas, cardTitles(matchedIssues)).toComment());
         rawSections.add(new AssembledSection(13, "13 Internal Partner Note", sec13.toString()));
 
         // ---------------------------------------------------------------- Section 14
@@ -548,6 +584,93 @@ public class ReplyAssemblyService {
         }
 
         return new AssembledReplyResult(finalSections, finalSourceMap, assemblyFlags, missingMarkers, pendingAiMarkers);
+    }
+
+    /**
+     * The catalogue title of each matched card (card id -> title, latest version), for the issue titles; empty without a
+     * database (tests) or when the lookup fails.
+     */
+    private Map<String, String> cardTitles(List<MatchedIssue> issues) {
+        Map<String, String> out = new HashMap<>();
+        if (jdbcTemplate == null || issues == null) return out;
+        for (MatchedIssue i : issues) {
+            String id = i.primaryCardId();
+            if (id == null || out.containsKey(id)) continue;
+            try {
+                List<String> t = jdbcTemplate.queryForList(
+                        "SELECT title FROM issue_cards WHERE card_id = ? ORDER BY version DESC LIMIT 1", String.class, id);
+                if (!t.isEmpty() && t.get(0) != null) out.put(id, t.get(0));
+            } catch (RuntimeException e) {
+                log.debug("Card title lookup failed for {}: {}", id, e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    /** The facts of the filing layout (letter header, issue titles and amounts, para stances) for {@link LayoutMeta#toComment}. */
+    private static LayoutMeta layoutMeta(DraftingAgent.DraftingInput input, MatchedNoticeInfo noticeInfo, List<MatchedIssue> all,
+                                         List<MatchedIssue> substantive, List<MatchedIssue> defects, Map<Integer, AiIssueContent> ai,
+                                         String docLabel, StageResolver.DocumentKind docKind, String noticeSec, String noticeRef,
+                                         String noticeDate, String gstin, String clientName, String fy, String fyPhrase, String taxPeriod,
+                                         String totalDemand, List<LayoutMeta.ParaMeta> paraMetas, Map<String, String> cardTitles) {
+        String ocr = input != null ? input.noticeOcrExcerpt() : null;
+        NoticeLetterHead.Head head = NoticeLetterHead.read(ocr);
+        List<LayoutMeta.IssueMeta> issues = new ArrayList<>();
+        List<MatchedIssue> ordered = new ArrayList<>(substantive);
+        ordered.addAll(defects);
+        for (MatchedIssue i : all) if (!ordered.contains(i)) ordered.add(i);
+        // one title per issue (summary table "Ground" and the issue heading), unique, never the client's name
+        Map<Integer, String> titles = new LinkedHashMap<>();
+        Map<Integer, MatchedIssue> byNo = new LinkedHashMap<>();
+        for (MatchedIssue i : ordered) {
+            titles.put(i.issueNo(), IssueTitles.title(i, ocr, cardTitles.get(i.primaryCardId()), clientName));
+            byNo.put(i.issueNo(), i);
+        }
+        titles = IssueTitles.unique(titles, byNo);
+        for (MatchedIssue i : ordered) {
+            AiIssueContent c = ai.get(i.issueNo());
+            String writer = c != null ? c.writer() : null;
+            String writerNote = writer != null && writer.startsWith("none (") ? writer.substring(6).replaceAll("\\)$", "") : null;
+            String kind = i.isDefect() ? LayoutMeta.KIND_DEFECT : i.isConsequential() ? LayoutMeta.KIND_CONSEQUENTIAL : LayoutMeta.KIND_DEMAND;
+            issues.add(new LayoutMeta.IssueMeta(i.issueNo(), titles.get(i.issueNo()), issueAmount(i), kind, i.parentIssueNo(), writerNote, null));
+        }
+        String period = fy != null ? fyPhrase : taxPeriod;
+        return new LayoutMeta(docLabel, formatFullNoticeType(noticeSec, docKind), noticeRef, noticeDate, noticeSec, lawName(input),
+                period, head.officer(), head.officeLines(), clientName, head.clientAddress(), gstin,
+                totalDemand != null && !totalDemand.startsWith("[[") ? totalDemand : null, issues, paraMetas, demandRows(ocr));
+    }
+
+    /**
+     * The late fee, interest (when quantified) and penalty figures of the notice's demand clauses as summary-table rows:
+     * "Late fee under Section 47" / "Interest under Section 50" / "Penalty proposed under Section 73(9)", in that order.
+     */
+    static List<LayoutMeta.DemandRow> demandRows(String noticeText) {
+        List<LayoutMeta.DemandRow> out = new ArrayList<>();
+        List<DemandTotals.StatedFigure> figures = DemandTotals.nonTaxDemandClauses(noticeText);
+        for (DemandTotals.AmountKind k : List.of(DemandTotals.AmountKind.LATE_FEE, DemandTotals.AmountKind.INTEREST,
+                DemandTotals.AmountKind.PENALTY)) {
+            for (DemandTotals.StatedFigure f : figures) {
+                if (f.kind() != k) continue;
+                String label = (k == DemandTotals.AmountKind.PENALTY ? "Penalty proposed" : k.label())
+                        + (f.section() != null ? " under " + f.section() : "");
+                out.add(new LayoutMeta.DemandRow(label, TemplateFillService.formatIndianCurrency(f.amount())));
+            }
+        }
+        return out;
+    }
+
+    private static String issueAmount(MatchedIssue i) {
+        Object amt = i.facts() != null ? i.facts().get("amount") : null;
+        BigDecimal v = NoticeHeaderFacts.parseAmount(amt);
+        return v != null && v.signum() > 0 ? TemplateFillService.formatIndianCurrency(v) : null;
+    }
+
+    /**
+     * A plain issue title ({@link IssueTitles#title}): the notice's own heading of the issue's paragraph, else a title
+     * for a code-found defect, else "Demand under" the legal section; null when none (the layout prints "Issue N").
+     */
+    static String plainIssueTitle(MatchedIssue issue, String noticeText) {
+        return IssueTitles.title(issue, noticeText, null, null);
     }
 
     private static final Pattern ADJUDICATION_PROVISION = Pattern.compile("(?i)\\b(?:75\\s*\\(\\s*4\\s*\\)|73\\s*\\(\\s*10\\s*\\)|74A?\\s*\\(\\s*10\\s*\\))");
@@ -824,7 +947,8 @@ public class ReplyAssemblyService {
      */
     private String buildParaWiseReply(MatchingResult matchingResult, DraftingAgent.DraftingInput input,
                                       List<MatchedIssue> issues, Map<Integer, AiIssueContent> ai,
-                                      List<String> missingMarkers, List<String> flags, List<String> notes) {
+                                      List<String> missingMarkers, List<String> flags, List<String> notes,
+                                      List<LayoutMeta.ParaMeta> paraMetas) {
         Map<String, List<Integer>> paraMap = matchingResult != null && matchingResult.paraMap() != null ? matchingResult.paraMap() : Map.of();
 
         Map<String, Set<Integer>> categories = new HashMap<>();
@@ -904,8 +1028,12 @@ public class ReplyAssemblyService {
         sb.append("<p>Point-by-point reply to the paragraphs of the notice:</p><ol>");
         for (int p = 1; p <= paraCount; p++) {
             sb.append("<li><strong>Para ").append(p).append(":</strong> ");
+            // the stance of the filing layout's para-wise table (denied -> "See the reply to Issue N")
+            String stance;
+            List<MatchedIssue> refs = List.of();
             if (statutoryParas.contains(p)) {
                 sb.append(STATUTORY_PARA_REPLY);
+                stance = LayoutMeta.NOTED;
                 if (aiParaReplies.containsKey(p) || IssueMatchingAgent.STANCE_DENIED.equals(stanceByPara.get(p))
                         || (!stanceByPara.containsKey(p) && (paraToIssues.containsKey(p) || issueParas.contains(p) || demandParas.contains(p)))) {
                     overridden.add(p);
@@ -913,22 +1041,45 @@ public class ReplyAssemblyService {
             } else if (aiParaReplies.containsKey(p)) {
                 String reply = paraReplyHtml(p, aiParaReplies.get(p), used);
                 sb.append(!reply.isEmpty() ? reply : replyWithRefs("Denied", linkedIssues(p, paraToIssues, issues)));
+                String plain = reply.replaceAll("<[^>]+>", " ").trim().toLowerCase(Locale.ROOT);
+                stance = plain.startsWith("admitted") ? LayoutMeta.ADMITTED
+                        : plain.startsWith("noted") || plain.startsWith("matter of record") ? LayoutMeta.NOTED : LayoutMeta.DENIED;
+                Set<Integer> writers = new TreeSet<>();
+                for (ParaReply r : aiParaReplies.get(p)) if (r.issueNo() > 0) writers.add(r.issueNo());
+                refs = writers.isEmpty() ? linkedIssues(p, paraToIssues, issues) : issuesByNumber(writers, p, issues);
             } else if (stanceByPara.containsKey(p)) {
                 sb.append(stanceReply(stanceByPara.get(p), p, paraToIssues, issues));
+                String st = stanceByPara.get(p);
+                stance = IssueMatchingAgent.STANCE_ADMITTED.equals(st) ? LayoutMeta.ADMITTED
+                        : IssueMatchingAgent.STANCE_NOT_APPLICABLE.equals(st) ? LayoutMeta.NOTED : LayoutMeta.DENIED;
+                refs = linkedIssues(p, paraToIssues, issues);
             } else if (paraToIssues.containsKey(p)) {
-                sb.append(denialWithRefs(issuesByNumber(paraToIssues.get(p), p, issues)));
+                refs = issuesByNumber(paraToIssues.get(p), p, issues);
+                sb.append(denialWithRefs(refs));
+                stance = LayoutMeta.DENIED;
             } else if (issueParas.contains(p)) {
-                sb.append(denialWithRefs(issuesForPara(p, issues)));
+                refs = issuesForPara(p, issues);
+                sb.append(denialWithRefs(refs));
+                stance = LayoutMeta.DENIED;
             } else if (demandParas.contains(p)) {
                 sb.append("Denied. The proposals in this paragraph are not sustainable for the reasons set out in Sections 04 and 06.");
+                stance = LayoutMeta.DENIED;
+                refs = issues.stream().filter(i -> !i.isDefect()).toList();
             } else if (directionParas.contains(p)) {
                 sb.append("Noted. This reply is submitted in compliance with the direction.");
+                stance = LayoutMeta.NOTED;
             } else if (recordParas.contains(p)) {
                 sb.append("Matter of record; no comments.");
+                stance = LayoutMeta.NOTED;
             } else {
                 sb.append("[[PARTNER: reply to Para ").append(p).append(" (paragraph not classified)]]");
+                stance = LayoutMeta.PARTNER;
             }
             sb.append("</li>");
+            if (paraMetas != null) {
+                paraMetas.add(new LayoutMeta.ParaMeta(p, stance,
+                        LayoutMeta.DENIED.equals(stance) ? refs.stream().map(MatchedIssue::issueNo).toList() : List.of()));
+            }
         }
         sb.append("</ol>");
         if (!statutoryParas.isEmpty()) {

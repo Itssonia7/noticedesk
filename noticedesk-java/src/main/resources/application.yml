@@ -111,14 +111,16 @@ noticedesk:
     effort-shortlist: ${LLM_EFFORT_SHORTLIST:low}
     # max_tokens per agent. Thinking tokens count against it, so it must leave room for thinking + JSON.
     # A max_tokens stop is treated as a failure and retried once with the *-retry cap.
+    # Writers (partial / new issue / high stakes): a real per-issue draft is about 1,500-3,000 output tokens, so
+    # 6000 / 10000 keeps the hard cost cap's worst-case reservation realistic (16000 refused affordable calls).
     max-tokens-matching: ${LLM_MAX_TOKENS_MATCHING:12000}
     max-tokens-matching-retry: ${LLM_MAX_TOKENS_MATCHING_RETRY:20000}
-    max-tokens-partial-drafting: ${LLM_MAX_TOKENS_PARTIAL_DRAFTING:16000}
-    max-tokens-partial-drafting-retry: ${LLM_MAX_TOKENS_PARTIAL_DRAFTING_RETRY:24000}
-    max-tokens-new-issue: ${LLM_MAX_TOKENS_NEW_ISSUE:16000}
-    max-tokens-new-issue-retry: ${LLM_MAX_TOKENS_NEW_ISSUE_RETRY:24000}
-    max-tokens-high-stakes: ${LLM_MAX_TOKENS_HIGH_STAKES:16000}
-    max-tokens-high-stakes-retry: ${LLM_MAX_TOKENS_HIGH_STAKES_RETRY:24000}
+    max-tokens-partial-drafting: ${LLM_MAX_TOKENS_PARTIAL_DRAFTING:6000}
+    max-tokens-partial-drafting-retry: ${LLM_MAX_TOKENS_PARTIAL_DRAFTING_RETRY:10000}
+    max-tokens-new-issue: ${LLM_MAX_TOKENS_NEW_ISSUE:6000}
+    max-tokens-new-issue-retry: ${LLM_MAX_TOKENS_NEW_ISSUE_RETRY:10000}
+    max-tokens-high-stakes: ${LLM_MAX_TOKENS_HIGH_STAKES:6000}
+    max-tokens-high-stakes-retry: ${LLM_MAX_TOKENS_HIGH_STAKES_RETRY:10000}
     max-tokens-template-variables: ${LLM_MAX_TOKENS_TEMPLATE_VARIABLES:2000}
     max-tokens-template-variables-retry: ${LLM_MAX_TOKENS_TEMPLATE_VARIABLES_RETRY:4000}
     # (the shortlist title pass: matching.shortlist.title-max-tokens / title-retry-max-tokens)
@@ -158,8 +160,12 @@ noticedesk:
       relative-cutoff: ${MATCHING_SHORTLIST_RELATIVE_CUTOFF:0.35}
       # fewer kept than this: the top cards by label score up to this many
       min-cards: ${MATCHING_SHORTLIST_MIN_CARDS:15}
-      # AI title pass over the one-line card titles; a failed call degrades to labels only
+      # AI title pass over the one-line card titles
       ai-titles: ${MATCHING_SHORTLIST_AI:true}
+      # true (default): a title pass that fails or returns nothing usable STOPS the notice before the (paid) matching
+      # call, with block:shortlist_ai_failed; the run goes on to the next notice. off: labels only with
+      # warn:shortlist_ai_skipped (the behaviour before 13-11-2026)
+      ai-required: ${SHORTLIST_AI_REQUIRED:true}
       # stricter label cut-off when the AI title pass returned at least one card (the values above apply when the
       # pass is off, failed, or returned no card)
       relative-cutoff-with-ai: ${MATCHING_SHORTLIST_RELATIVE_CUTOFF_WITH_AI:0.5}

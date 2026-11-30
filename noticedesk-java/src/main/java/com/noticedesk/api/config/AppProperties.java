@@ -88,12 +88,12 @@ public class AppProperties {
         // Integer so an empty env var binds to null and falls back to the default below.
         private Integer maxTokensMatching = 12000;
         private Integer maxTokensMatchingRetry = 20000;
-        private Integer maxTokensPartialDrafting = 16000;
-        private Integer maxTokensPartialDraftingRetry = 24000;
-        private Integer maxTokensNewIssue = 16000;
-        private Integer maxTokensNewIssueRetry = 24000;
-        private Integer maxTokensHighStakes = 16000;
-        private Integer maxTokensHighStakesRetry = 24000;
+        private Integer maxTokensPartialDrafting = 6000;
+        private Integer maxTokensPartialDraftingRetry = 10000;
+        private Integer maxTokensNewIssue = 6000;
+        private Integer maxTokensNewIssueRetry = 10000;
+        private Integer maxTokensHighStakes = 6000;
+        private Integer maxTokensHighStakesRetry = 10000;
         /** The variable step returns a short JSON object (a few values per issue). */
         private Integer maxTokensTemplateVariables = 2000;
         private Integer maxTokensTemplateVariablesRetry = 4000;
@@ -149,9 +149,9 @@ public class AppProperties {
         public int maxTokensForAgent(String agent, boolean retry) {
             return switch (agent) {
                 case "matching" -> orDefault(retry ? maxTokensMatchingRetry : maxTokensMatching, retry ? 20000 : 12000);
-                case "partial_drafting" -> orDefault(retry ? maxTokensPartialDraftingRetry : maxTokensPartialDrafting, retry ? 24000 : 16000);
-                case "new_issue" -> orDefault(retry ? maxTokensNewIssueRetry : maxTokensNewIssue, retry ? 24000 : 16000);
-                case "high_stakes" -> orDefault(retry ? maxTokensHighStakesRetry : maxTokensHighStakes, retry ? 24000 : 16000);
+                case "partial_drafting" -> orDefault(retry ? maxTokensPartialDraftingRetry : maxTokensPartialDrafting, retry ? 10000 : 6000);
+                case "new_issue" -> orDefault(retry ? maxTokensNewIssueRetry : maxTokensNewIssue, retry ? 10000 : 6000);
+                case "high_stakes" -> orDefault(retry ? maxTokensHighStakesRetry : maxTokensHighStakes, retry ? 10000 : 6000);
                 case TEMPLATE_VARIABLES -> orDefault(retry ? maxTokensTemplateVariablesRetry : maxTokensTemplateVariables, retry ? 4000 : 2000);
                 default -> retry ? 16000 : 8000;
             };
@@ -236,6 +236,12 @@ public class AppProperties {
             private int minCards = 15;
             /** Run the AI title pass ({@code ShortlistTitleAgent}) and add its picks to the label picks. */
             private boolean aiTitles = true;
+            /**
+             * When the AI title pass is on but fails or returns nothing usable, stop the notice BEFORE the matching call
+             * (flag {@code block:shortlist_ai_failed}; env SHORTLIST_AI_REQUIRED). False: match by labels only with
+             * {@code warn:shortlist_ai_skipped}, as before.
+             */
+            private boolean aiRequired = true;
             /** Relative cut-off of the label scoring when the AI title pass returned at least one card. */
             private double relativeCutoffWithAi = 0.5;
             /** Min-cards top-up of the label scoring when the AI title pass returned at least one card. */

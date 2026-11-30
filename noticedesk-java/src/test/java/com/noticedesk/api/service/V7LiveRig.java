@@ -9,6 +9,7 @@ import com.noticedesk.api.agent.IndianKanoonClient;
 import com.noticedesk.api.agent.IssueMatchingAgent;
 import com.noticedesk.api.agent.NewIssueDraftingAgent;
 import com.noticedesk.api.agent.PartialDraftingAgent;
+import com.noticedesk.api.agent.ShortlistAiFailedException;
 import com.noticedesk.api.agent.ShortlistTitleAgent;
 import com.noticedesk.api.agent.TemplateVariableAgent;
 import com.noticedesk.api.config.AppProperties;
@@ -241,6 +242,8 @@ final class V7LiveRig {
         TemplateVariableAgent variableAgent = new TemplateVariableAgent(props, om, usageLogService, llmFactory, catalogueService);
 
         IndianKanoonClient ikClient = new IndianKanoonClient(om);
+        // the live report shows every IndianKanoon search (formInput, status, hit count, first five titles) and comparison
+        ikClient.setSearchLogSink(line -> System.out.println("  " + line));
         CitationVerificationAgent citationAgent = new CitationVerificationAgent(om, props, usageLogService, jdbc, ikClient);
 
         TemplateFillService fillService = new TemplateFillService(jdbc.getJdbcTemplate(), props, om);
@@ -351,6 +354,12 @@ final class V7LiveRig {
         DraftingPipelineResult result;
         try {
             result = pipelineService.runPipeline(input, TENANT, noticeUuid);
+        } catch (ShortlistAiFailedException e) {
+            // the required title pass failed: stopped BEFORE the matching call; the run goes on to the next notice
+            BigDecimal spent = ledger.totalInrSince(callCheckpoint).add(pre);
+            System.out.printf("Notice %s: %s | cost %.4f INR%n", noticeId, e.consoleLine(), spent.doubleValue());
+            System.out.println("Flags: [" + ShortlistAiFailedException.FLAG + "]");
+            return new NoticeOutcome(stoppedStatus(e), spent, false, null, null, null);
         } catch (MatchingFailedException e) {
             // no scaffold draft: the notice is marked failed and the run moves on
             BigDecimal spent = ledger.totalInrSince(callCheckpoint).add(pre);
@@ -412,6 +421,8 @@ final class V7LiveRig {
                         + " AND created_at >= ? ORDER BY issue_no", noticeUuid.toString(), runStart))));
         report.add(String.format("Flags: %s", allFlags));
         report.addAll(learnedLines(result));
+        report.addAll(V7LivePipelineRunnerTest.checkTableLines(result.checkResults()));
+        report.addAll(V7LivePipelineRunnerTest.developerNoteLines(result));
 
         File draftFile;
         if (restorer == null) {
@@ -446,16 +457,29 @@ final class V7LiveRig {
                 false, null, result, draftFile);
     }
 
+    /** Summary status of a notice stopped before matching by the required title pass. */
+    static String stoppedStatus(ShortlistAiFailedException e) {
+        return "STOPPED (" + ShortlistAiFailedException.FLAG + ": " + e.reason() + ")";
+    }
+
     static UUID noticeUuid(String noticeId) {
         return UUID.nameUUIDFromBytes(noticeId.getBytes(StandardCharsets.UTF_8));
     }
 
     /**
-     * The draft as a DOCX (internal mode: every section plus the partner note) with every value restored by
-     * {@code restorer}. {@code clientName} / {@code gstin} are already restored; the PAN is the GSTIN's characters 3-12.
+     * The draft as a DOCX in the filing layout (reply, then the internal review sheet) with every value restored by
+     * {@code restorer}. {@code clientName} / {@code gstin} / {@code docType} / {@code fy} are used by the pre-(b45)
+     * section-by-section output only ({@link #restoredSectionsDocx}).
      */
     static byte[] restoredDocx(DraftingPipelineResult result, Function<String, String> restorer, String clientName, String gstin,
                                String docType, String fy) {
+        // (b45) the partner-approved filing layout: the reply, a page break, the internal review sheet; every text restored
+        return new DocxExportService().renderReplyDocx(V7LivePipelineRunnerTest.layout(result).mapText(restorer), true);
+    }
+
+    /** The pre-(b45) Word output (cover sheet, 15 sections, partner note), kept for comparison. */
+    static byte[] restoredSectionsDocx(DraftingPipelineResult result, Function<String, String> restorer, String clientName, String gstin,
+                                       String docType, String fy) {
         List<Map<String, Object>> sections = new ArrayList<>();
         for (DraftingAgent.DraftSection s : result.draft().sections()) {
             Map<String, Object> m = new LinkedHashMap<>();
