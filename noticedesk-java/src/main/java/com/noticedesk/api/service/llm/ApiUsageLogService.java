@@ -164,35 +164,52 @@ public class ApiUsageLogService {
                                 BigDecimal costUsd, BigDecimal costInr) {
         if (jdbcTemplate == null) return;
         try {
-            String sql = """
-                    INSERT INTO api_usage_logs (
-                        id, tenant_id, notice_id, provider, model, step,
-                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                        cost_usd, cost_inr
-                    ) VALUES (
-                        :id, CAST(:tenantId AS UUID), CAST(:noticeId AS UUID), :provider, :model, :step,
-                        :inTokens, :outTokens, :cacheReadTokens, :cacheWriteTokens,
-                        :costUsd, :costInr
-                    )
-                    """;
-
-            MapSqlParameterSource params = new MapSqlParameterSource()
-                    .addValue("id", UUID.randomUUID())
-                    .addValue("tenantId", tenantId != null ? tenantId.toString() : null)
-                    .addValue("noticeId", noticeId != null ? noticeId.toString() : null)
-                    .addValue("provider", provider)
-                    .addValue("model", model)
-                    .addValue("step", step)
-                    .addValue("inTokens", inputTokens)
-                    .addValue("outTokens", outputTokens)
-                    .addValue("cacheReadTokens", cacheReadTokens)
-                    .addValue("cacheWriteTokens", cacheWriteTokens)
-                    .addValue("costUsd", costUsd)
-                    .addValue("costInr", costInr);
-            jdbcTemplate.update(sql, params);
+            MapSqlParameterSource params = usageRowParams(provider, model, inputTokens, outputTokens, cacheReadTokens,
+                    cacheWriteTokens, step, tenantId, noticeId, costUsd, costInr);
+            jdbcTemplate.update(USAGE_INSERT_SQL, params);
         } catch (Exception e) {
             log.error("Failed to insert api_usage_logs row for step {}", step, e);
         }
+    }
+
+    /** The usage row insert; every column exists after V21, V23 and V31 (tenant_id, draft_id). */
+    static final String USAGE_INSERT_SQL = """
+            INSERT INTO api_usage_logs (
+                id, tenant_id, draft_id, notice_id, provider, model, step,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                cost_usd, cost_inr
+            ) VALUES (
+                :id, CAST(:tenantId AS UUID), CAST(:draftId AS UUID), CAST(:noticeId AS UUID), :provider, :model, :step,
+                :inTokens, :outTokens, :cacheReadTokens, :cacheWriteTokens,
+                :costUsd, :costInr
+            )
+            """;
+
+    /**
+     * Parameters of one usage row. A caller that does not know the tenant (the writers log with none) gets the tenant
+     * of the draft run in progress on this thread ({@link DraftRunContext}), and every row of a run carries its draft id.
+     */
+    static MapSqlParameterSource usageRowParams(String provider, String model, int inputTokens, int outputTokens,
+                                                int cacheReadTokens, int cacheWriteTokens, String step, UUID tenantId,
+                                                UUID noticeId, BigDecimal costUsd, BigDecimal costInr) {
+        DraftRunContext run = DraftRunContext.current();
+        UUID tenant = tenantId != null ? tenantId : run != null ? run.tenantId() : null;
+        UUID draft = run != null ? run.draftId() : null;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("id", UUID.randomUUID())
+                .addValue("tenantId", tenant != null ? tenant.toString() : null)
+                .addValue("draftId", draft != null ? draft.toString() : null)
+                .addValue("noticeId", noticeId != null ? noticeId.toString() : null)
+                .addValue("provider", provider)
+                .addValue("model", model)
+                .addValue("step", step)
+                .addValue("inTokens", inputTokens)
+                .addValue("outTokens", outputTokens)
+                .addValue("cacheReadTokens", cacheReadTokens)
+                .addValue("cacheWriteTokens", cacheWriteTokens)
+                .addValue("costUsd", costUsd)
+                .addValue("costInr", costInr);
+        return params;
     }
 
     /**
