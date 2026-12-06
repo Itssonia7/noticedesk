@@ -46,6 +46,13 @@ public class DraftController {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** Short transactions around the notice lookup; the v7 run itself runs outside any transaction (minutes long). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
+
+    /** Draft rows of a run in progress or a run that stopped; not a version of the reply (see V7DraftRunner). */
+    static final List<String> RUN_STATES = List.of("generating", "failed");
+
     /** Reply formats the partner can choose (same values as the drafts.format_profile CHECK, V30). */
     public static final List<String> FORMAT_PROFILES = List.of("full_submission", "tabular_reconciliation", "adjournment");
     public static final String DEFAULT_FORMAT_PROFILE = "full_submission";
@@ -57,9 +64,13 @@ public class DraftController {
 
     // ---- POST /v1/notices/{id}/draft ----
 
+    /**
+     * Generates a draft (v7 pipeline by default, see {@link WorkflowDispatcher#dispatchGenerateDraft}). Not one
+     * transaction: the run takes minutes and must be able to record a failed state. A failed run answers HTTP 422 with
+     * {@code error.message} = the reason and {@code error.details.draft_id}; the website shows the message.
+     */
     @PostMapping("/notices/{id}/draft")
     @ResponseStatus(HttpStatus.CREATED)
-    @Transactional
     public Map<String, Object> generateDraft(
             @PathVariable UUID id,
             @RequestBody(required = false) GenerateDraftRequest request) {
@@ -75,13 +86,10 @@ public class DraftController {
             throw badRequest("partner_instructions is longer than " + MAX_PARTNER_INSTRUCTIONS + " characters");
         }
 
-        jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
-                Map.of("tid", tenantId), String.class);
-
         // Find matter_id from notice
-        var noticeRows = jdbc.queryForList(
+        var noticeRows = inTenantTx(tenantId, () -> jdbc.queryForList(
                 "SELECT notice_id, matter_id FROM notices WHERE notice_id = :nid AND tenant_id = CAST(:tid AS uuid)",
-                Map.of("nid", id, "tid", tenantId));
+                Map.of("nid", id, "tid", tenantId)));
         if (noticeRows.isEmpty()) {
             throw new NotFoundException("Notice not found: " + id);
         }
@@ -106,8 +114,11 @@ public class DraftController {
         UUID draftId = UUID.fromString((String) result.get("draftId"));
         int version = (int) result.getOrDefault("version", 1);
 
-        auditService.emit(tenantId, userId, "draft.generated", "drafts", draftId.toString(),
-                null, Map.of("notice_id", id.toString(), "version", version), 1);
+        inTenantTx(tenantId, () -> {
+            auditService.emit(tenantId, userId, "draft.generated", "drafts", draftId.toString(),
+                    null, Map.of("notice_id", id.toString(), "version", version), 1);
+            return null;
+        });
 
         log.info("Draft generated: draft_id={} notice_id={} version={} tenant={}", draftId, id, version, tenantId);
 
@@ -127,6 +138,18 @@ public class DraftController {
     @GetMapping("/matters/{id}/drafts")
     @Transactional(readOnly = true)
     public Map<String, Object> listDrafts(@PathVariable UUID id) {
+        return listDrafts(id, false);
+    }
+
+    /**
+     * The matter's draft versions, newest first. Rows of a run in progress ('generating') or a run that stopped
+     * ('failed') are not versions of the reply and are left out unless {@code include_failed=true} (the website opens
+     * the newest version, which must be a complete draft).
+     */
+    @GetMapping(value = "/matters/{id}/drafts", params = "include_failed")
+    @Transactional(readOnly = true)
+    public Map<String, Object> listDrafts(@PathVariable UUID id,
+                                          @RequestParam(name = "include_failed", defaultValue = "false") boolean includeFailed) {
         String tenantId = TenantContextHolder.getTenantId();
 
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
@@ -135,15 +158,16 @@ public class DraftController {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 """
                 SELECT d.draft_id, d.version, d.status, d.tone, d.format_profile, d.notice_id,
-                       d.model_used, d.prompt_version,
+                       d.model_used, d.prompt_version, d.failure_reason,
                        d.citation_summary::text AS citation_summary_json, d.generated_at,
                        u.name AS generated_by_name
                 FROM drafts d
                 LEFT JOIN users u ON u.user_id = d.generated_by_user_id
                 WHERE d.matter_id = :mid AND d.tenant_id = CAST(:tid AS uuid)
+                  AND (:includeFailed OR d.status NOT IN ('generating', 'failed'))
                 ORDER BY d.version DESC
                 """,
-                Map.of("mid", id, "tid", tenantId));
+                Map.of("mid", id, "tid", tenantId, "includeFailed", includeFailed));
 
         List<Map<String, Object>> drafts = new ArrayList<>();
         for (Map<String, Object> r : rows) {
@@ -159,6 +183,7 @@ public class DraftController {
             d.put("citation_summary", readJson(r.get("citation_summary_json"), null));
             d.put("generated_at", isoTimestamp(r.get("generated_at")));
             d.put("generated_by_name", r.get("generated_by_name"));
+            if (r.get("failure_reason") != null) d.put("failure_reason", r.get("failure_reason"));
             drafts.add(d);
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -184,6 +209,7 @@ public class DraftController {
                        d.citation_summary::text AS citation_summary_json,
                        d.paragraph_to_source_map::text AS paragraph_to_source_map_json,
                        d.internal_partner_note, d.edits_log::text AS edits_log_json, d.generated_at,
+                       d.failure_reason, d.cost_inr,
                        u.name AS generated_by_name
                 FROM drafts d
                 LEFT JOIN users u ON u.user_id = d.generated_by_user_id
@@ -246,6 +272,9 @@ public class DraftController {
         draft.put("generated_at", isoTimestamp(row.get("generated_at")));
         draft.put("generated_by_name", row.get("generated_by_name"));
         draft.put("citations", citations);
+        // a stopped run: the reason the partner sees; the run's spend (also on a complete v7 draft)
+        draft.put("failure_reason", row.get("failure_reason"));
+        draft.put("cost_inr", row.get("cost_inr") instanceof Number n ? n.doubleValue() : null);
         return draft;
     }
 
@@ -281,7 +310,7 @@ public class DraftController {
                        citation_summary::text AS citation_summary_json,
                        paragraph_to_source_map::text AS paragraph_to_source_map_json,
                        internal_partner_note, tone, model_used, prompt_version,
-                       edits_log::text AS edits_log_json, notice_id, format_profile
+                       edits_log::text AS edits_log_json, notice_id, format_profile, status
                 FROM drafts WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)
                 """,
                 Map.of("did", id, "tid", tenantId));
@@ -289,6 +318,7 @@ public class DraftController {
         if (draftRows.isEmpty()) {
             throw new NotFoundException("draft not found");
         }
+        refuseRunState(draftRows.get(0).get("status"));
 
         Map<String, Object> existing = draftRows.get(0);
         UUID matterId = (UUID) existing.get("matter_id");
@@ -441,6 +471,7 @@ public class DraftController {
         }
 
         Map<String, Object> draft = draftRows.get(0);
+        refuseRunState(draft.get("status"));
         UUID matterId = (UUID) draft.get("matter_id");
 
         var matterRows = jdbc.queryForList(
@@ -514,6 +545,22 @@ public class DraftController {
     }
 
     // ---- Helpers ----
+
+    /** A 409 for a draft row that is not a complete draft (a run in progress or a run that stopped). */
+    static void refuseRunState(Object status) {
+        if (status != null && RUN_STATES.contains(status.toString())) {
+            throw new AppException("this draft is " + status + ", not a complete draft; generate the draft again",
+                    "draft_not_complete", 409);
+        }
+    }
+
+    private <T> T inTenantTx(String tenantId, java.util.function.Supplier<T> work) {
+        java.util.function.Supplier<T> withTenant = () -> {
+            jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)", Map.of("tid", tenantId), String.class);
+            return work.get();
+        };
+        return transactionTemplate != null ? transactionTemplate.execute(s -> withTenant.get()) : withTenant.get();
+    }
 
     private String toJsonString(Object obj) {
         try {

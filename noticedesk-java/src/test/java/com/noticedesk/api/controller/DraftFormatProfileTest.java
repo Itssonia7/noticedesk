@@ -172,7 +172,7 @@ class DraftFormatProfileTest {
         when(db.queryForObject(contains("MAX(version)"), anyMap(), eq(Integer.class))).thenReturn(0);
         when(db.queryForObject(contains("INSERT INTO drafts"), anyMap(), eq(UUID.class))).thenReturn(DRAFT);
 
-        WorkflowDispatcher real = new WorkflowDispatcher(llmFactory, db, new ObjectMapper(), new AppProperties());
+        WorkflowDispatcher real = new WorkflowDispatcher(llmFactory, db, new ObjectMapper(), oneShotProperties());
         Map<String, Object> job = new HashMap<>();
         job.put("notice_id", NOTICE.toString());
         job.put("matter_id", MATTER.toString());
@@ -189,5 +189,12 @@ class DraftFormatProfileTest {
         assertEquals("tabular_reconciliation", params.getValue().get("formatProfile"));
         assertEquals("assertive", params.getValue().get("tone"));
         assertEquals(NOTICE, params.getValue().get("noticeId"));
+    }
+
+    /** The one-shot path runs only behind drafting.legacy-one-shot (v7 is the default). */
+    private static AppProperties oneShotProperties() {
+        AppProperties p = new AppProperties();
+        p.getDrafting().setLegacyOneShot(true);
+        return p;
     }
 }

@@ -10,7 +10,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -38,15 +40,53 @@ public class WorkflowDispatcher {
     private final ObjectMapper objectMapper;
     private final AppProperties properties;
 
+    /** The v7 draft run (the default); absent only where the dispatcher is built by hand for the one-shot tests. */
+    @Autowired(required = false)
+    private V7DraftRunner v7DraftRunner;
+    @Autowired(required = false)
+    private TransactionTemplate transactionTemplate;
+
+    public void setV7DraftRunner(V7DraftRunner runner) {
+        this.v7DraftRunner = runner;
+    }
+
     /**
-     * Generates a reply draft for the given notice.
+     * Generates a reply draft for the given notice: the v7 pipeline ({@link V7DraftRunner}: anonymised full text,
+     * per-draft cost cap, failed state on any stage failure). Only with {@code noticedesk.drafting.legacy-one-shot=true}
+     * (env {@code DRAFTING_LEGACY_ONE_SHOT}, default false) the old one-shot draft runs instead. A failed v7 run never
+     * falls back to the one-shot path.
+     */
+    public Map<String, Object> dispatchGenerateDraft(Map<String, Object> job) {
+        if (properties.getDrafting().isLegacyOneShot()) {
+            log.warn("dispatch_generate_draft notice_id={}: legacy one-shot path (drafting.legacy-one-shot=true)", job.get("notice_id"));
+            return inTenantTx((String) job.get("tenant_id"), () -> dispatchOneShotDraft(job));
+        }
+        if (v7DraftRunner == null) {
+            throw new IllegalStateException("the v7 draft runner is not configured; the one-shot path runs only with "
+                    + "drafting.legacy-one-shot=true");
+        }
+        return v7DraftRunner.run(job);
+    }
+
+    private <T> T inTenantTx(String tenantId, java.util.function.Supplier<T> work) {
+        java.util.function.Supplier<T> withTenant = () -> {
+            if (tenantId != null) {
+                jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)", Map.of("tid", tenantId), String.class);
+            }
+            return work.get();
+        };
+        return transactionTemplate != null ? transactionTemplate.execute(s -> withTenant.get()) : withTenant.get();
+    }
+
+    /**
+     * The old one-shot draft (kept behind {@code drafting.legacy-one-shot}): one model call on the notice excerpt.
      *
      * @param job map with {@code notice_id}, {@code matter_id},
      *            {@code tenant_id}, {@code user_id}
      * @return map with {@code draftId}, {@code version},
      *         {@code citationSummary}, {@code sectionsKept}
      */
-    public Map<String, Object> dispatchGenerateDraft(Map<String, Object> job) {
+    Map<String, Object> dispatchOneShotDraft(Map<String, Object> job) {
         String tenantId  = (String) job.get("tenant_id");
         String matterId  = (String) job.get("matter_id");
         String noticeId  = (String) job.get("notice_id");

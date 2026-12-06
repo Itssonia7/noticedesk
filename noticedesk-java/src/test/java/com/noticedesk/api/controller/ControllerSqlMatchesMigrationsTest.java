@@ -96,7 +96,7 @@ class ControllerSqlMatchesMigrationsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"DraftController.java", "DocumentController.java", "MatterDocumentController.java",
-            "../workflow/WorkflowDispatcher.java"})
+            "../workflow/WorkflowDispatcher.java", "../workflow/V7DraftRunner.java"})
     void controllerSqlNamesOnlyMigratedColumns(String file) throws Exception {
         String source = Files.readString(CONTROLLERS.resolve(file));
         List<String> statements = MigrationSchema.sqlInJavaSource(source);

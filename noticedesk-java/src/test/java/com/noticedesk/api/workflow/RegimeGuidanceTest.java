@@ -119,11 +119,18 @@ class RegimeGuidanceTest {
         job.put("matter_id", UUID.randomUUID().toString());
         job.put("tenant_id", "00000000-0000-4000-8000-00000000000a");
         job.put("format_profile", "adjournment");
-        new WorkflowDispatcher(llmFactory, db, new ObjectMapper(), new AppProperties()).dispatchGenerateDraft(job);
+        new WorkflowDispatcher(llmFactory, db, new ObjectMapper(), oneShotProperties()).dispatchGenerateDraft(job);
 
         ArgumentCaptor<String> user = ArgumentCaptor.forClass(String.class);
         verify(llm).generateText(anyString(), user.capture(), anyInt(), anyDouble());
         assertTrue(user.getValue().contains("Section 75(4) of the CGST Act"));
         assertTrue(user.getValue().contains("ADJOURNMENT / TIME-EXTENSION PETITION"));
+    }
+
+    /** The one-shot path runs only behind drafting.legacy-one-shot (v7 is the default). */
+    private static AppProperties oneShotProperties() {
+        AppProperties p = new AppProperties();
+        p.getDrafting().setLegacyOneShot(true);
+        return p;
     }
 }
