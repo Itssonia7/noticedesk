@@ -1,6 +1,6 @@
 package com.noticedesk.api.security;
 
-import com.noticedesk.api.exception.ConflictException;
+import com.noticedesk.api.exception.AppException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -149,7 +149,7 @@ public class AuthStore {
                 return userId;
             });
         } catch (DuplicateKeyException e) {
-            throw new ConflictException("a user with this email already exists");
+            throw new AppException("a user with this email already exists", "conflict", 409);
         }
     }
 

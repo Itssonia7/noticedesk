@@ -75,7 +75,6 @@ noticedesk:
   # Spring profile, the app refuses to start without a real AUTH_SESSION_SECRET (32+ bytes, not a known default),
   # with AUTH_COOKIE_SECURE=false, or with AUTH_DEV_HEADERS_ENABLED=true.
   auth:
-    provider: ${AUTH_PROVIDER:dev}
     session-secret: ${AUTH_SESSION_SECRET:}
     session-ttl-minutes: ${AUTH_SESSION_TTL_MINUTES:60}
     session-max-hours: ${AUTH_SESSION_MAX_HOURS:12}

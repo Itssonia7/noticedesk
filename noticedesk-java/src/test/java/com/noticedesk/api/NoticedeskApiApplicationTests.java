@@ -14,8 +14,7 @@ import org.springframework.test.context.TestPropertySource;
     "noticedesk.ocr.provider-primary=stub",
     "noticedesk.storage.backend=local",
     "noticedesk.email.provider=stub",
-    "noticedesk.workflow.backend=inline",
-    "noticedesk.auth.provider=dev"
+    "noticedesk.workflow.backend=inline"
 })
 class NoticedeskApiApplicationTests {
 

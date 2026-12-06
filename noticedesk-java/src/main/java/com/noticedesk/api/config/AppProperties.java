@@ -41,15 +41,8 @@ public class AppProperties {
      * Email + password sign-in. The session is a short-lived HMAC-signed token in an HttpOnly cookie, verified
      * on every request together with the user's credential row (revocation, disabled accounts).
      */
-    public boolean isDevAuthAllowed() {
-        return "development".equals(environment) && "dev".equals(auth.getProvider());
-    }
-
     @Data
     public static class Auth {
-        private String provider = "dev";
-        private String clerkJwksUrl;
-        private String clerkIssuer;
         /** HMAC signing secret of session tokens (env AUTH_SESSION_SECRET), at least 32 bytes. */
         private String sessionSecret = "";
         /** Idle lifetime of a session token; a token past half of it is re-issued on use. */
