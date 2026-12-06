@@ -57,7 +57,7 @@ public class IdentityService {
         }
         return jdbc.query(
                 "SELECT client_id, tenant_id, pan, legal_name FROM clients " +
-                "WHERE tenant_id = :tid AND pan = :pan AND deleted_at IS NULL",
+                "WHERE tenant_id = CAST(:tid AS uuid) AND pan = :pan AND deleted_at IS NULL",
                 Map.of("tid", tenantId, "pan", pan),
                 rs -> {
                     if (!rs.next()) return null;
@@ -79,7 +79,7 @@ public class IdentityService {
                 "SELECT registration_id, tenant_id, client_id, registration_type, " +
                 "       identifier_value, state_code " +
                 "FROM client_registrations " +
-                "WHERE tenant_id = :tid AND identifier_value = :iv",
+                "WHERE tenant_id = CAST(:tid AS uuid) AND identifier_value = :iv",
                 Map.of("tid", tenantId, "iv", identifierValue),
                 rs -> {
                     if (!rs.next()) return null;

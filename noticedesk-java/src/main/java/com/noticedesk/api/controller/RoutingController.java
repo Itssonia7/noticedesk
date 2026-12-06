@@ -282,7 +282,7 @@ public class RoutingController {
                 """
                 INSERT INTO client_registrations
                     (tenant_id, client_id, registration_type, identifier_value, state_code, state_name, jurisdiction_office)
-                VALUES (:tid, :cid, :rtype, :identifier, :sc, :sn, :jo)
+                VALUES (CAST(:tid AS uuid), :cid, :rtype, :identifier, :sc, :sn, :jo)
                 RETURNING registration_id
                 """,
                 Map.of(

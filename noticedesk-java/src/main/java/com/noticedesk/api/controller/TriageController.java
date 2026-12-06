@@ -79,7 +79,7 @@ public class TriageController {
         UUID triageId = jdbc.queryForObject(
                 """
                 INSERT INTO notice_triage (notice_id, tenant_id, summary, risk_level, status)
-                VALUES (:nid, :tid, :summary, :risk, :status)
+                VALUES (:nid, CAST(:tid AS uuid), :summary, :risk, :status)
                 ON CONFLICT (notice_id) DO UPDATE
                     SET summary = EXCLUDED.summary,
                         risk_level = EXCLUDED.risk_level,
@@ -108,7 +108,7 @@ public class TriageController {
             jdbc.update(
                     """
                     INSERT INTO notice_document_requirements (notice_id, tenant_id, name, description, is_required, status)
-                    VALUES (:nid, :tid, :name, :desc, :required, 'pending')
+                    VALUES (:nid, CAST(:tid AS uuid), :name, :desc, :required, 'pending')
                     """,
                     Map.of("nid", id, "tid", tenantId, "name", reqName, "desc", reqDesc, "required", required));
         }

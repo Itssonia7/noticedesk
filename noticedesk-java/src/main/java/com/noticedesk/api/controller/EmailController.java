@@ -90,7 +90,7 @@ public class EmailController {
                     INSERT INTO documents_inbox
                         (tenant_id, filename, storage_key, file_size, mime_type, ingest_channel,
                          email_sender, email_subject, email_recipient, status)
-                    VALUES (:tid, :filename, :key, :size, :mime, 'email',
+                    VALUES (CAST(:tid AS uuid), :filename, :key, :size, :mime, 'email',
                             :sender, :subject, :recipient, 'pending')
                     RETURNING inbox_id
                     """,
