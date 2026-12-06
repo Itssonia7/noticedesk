@@ -1783,8 +1783,38 @@ model (checks, storage, golden drafts unchanged); a new layout layer (`service/l
   widths 7 / 35 / 16 / 42, no-wrap amount and No. header, fixed layout and grid). `ReplyLayoutTest`,
   `ReplyDocxExportTest` unchanged and passing.
 
+## (b51) Java backend: document metadata, document file and OCR retry routes (06-12-2026)
+
+- **Why**: the website calls three routes that only the Python backend served; the Java backend (the website's
+  default target) answered them with 404/405. Branch `base/java-default-backend`.
+- **`GET /v1/documents/{id}`** (`MatterDocumentController.getDocument`): same JSON as the Python route (document_id,
+  matter_id, filename, document_type, mime_type, size_bytes, lifecycle_stage, uploaded_at, uploaded_by_name, file_hash,
+  previewable, extracted_text (first 20,000 characters, null when empty), extracted_text_truncated). Soft-deleted rows
+  are not found.
+- **`GET /v1/documents/{id}/file`**: reads the file through `StorageService.retrieve` with the key stored on the row
+  (`documents.s3_key`), never a path from the request; inline for PDF / JPEG / PNG / text / CSV unless `?download=1`,
+  else attachment; filename reduced to letters, digits, `._-` (max 120); `nosniff` and `private, no-store`. A missing
+  stored object is a 404.
+- **`POST /v1/documents/inbox/{id}/retry-ocr`** (`DocumentController.retryOcr`): a row whose OCR is `failed` or
+  `pending` goes back to `pending` (committed first), an audit event `ocr.retried` is written, and a background run
+  reads the stored file and runs OCR, then parse + route. Every OCR run (upload or retry) now starts only by moving the
+  row from `pending` to `in_progress` in one conditional UPDATE, so two retries, or a retry racing the upload's run,
+  start one OCR run. `in_progress` / `completed` rows get 422 (as Python), unknown id 404. Response
+  `{"inbox_id", "ocr_status": "pending"}` as Python. Python allowed only `failed`; `pending` is also accepted here so a
+  row whose first run never started can be retried.
+- **Tenant scoping**: every new statement has `tenant_id = CAST(:tid AS uuid)` in addition to RLS; another tenant's id
+  is a 404.
+- Known gaps, not changed here: a row left `in_progress` by a crashed run cannot be retried; `MatterDocumentController`
+  upload / list and `DocumentOcrWorkflow` (unused) name columns no migration creates (see (b52)).
+- Tests: `DocumentEndpointsTest` (16: metadata found / spreadsheet not previewable / unknown 404 / other tenant 404;
+  file found with safe name and headers / download and non-previewable as attachment / unknown or missing object 404 /
+  other tenant 404 without a storage read; safe filename; retry failed row runs OCR once / pending row allowed / two
+  retries one run / in_progress and completed refused with nothing started / unknown 404 / other tenant 404 untouched /
+  missing stored file marks failed). The fake database answers only statements that carry the tenant filter.
+
 ## (c) Verification
 
+- Offline unit suite (`mvn test`): **747 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b51).
 - Offline unit suite (`mvn test`): **731 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b50).
 - Offline unit suite (`mvn test`): **729 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b49).
 - Offline unit suite (`mvn test`): **725 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b48).

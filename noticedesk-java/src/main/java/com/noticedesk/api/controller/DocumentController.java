@@ -5,6 +5,7 @@ import com.noticedesk.api.exception.AppValidationException;
 import com.noticedesk.api.exception.NotFoundException;
 import com.noticedesk.api.security.AuthClaims;
 import com.noticedesk.api.security.TenantContextHolder;
+import com.noticedesk.api.service.AuditService;
 import com.noticedesk.api.service.ocr.OcrFactory;
 import com.noticedesk.api.service.storage.StorageFactory;
 import com.noticedesk.api.workflow.ParseAndRouteWorkflow;
@@ -13,6 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -23,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 
 @Slf4j
 @RestController
@@ -35,6 +39,11 @@ public class DocumentController {
     private final StorageFactory storageFactory;
     private final OcrFactory ocrFactory;
     private final ParseAndRouteWorkflow parseAndRouteWorkflow;
+    private final AuditService auditService;
+    private final TransactionTemplate tx;
+
+    /** Runs OCR retries off the request thread; replaced by a direct executor in tests. */
+    Executor retryExecutor = ForkJoinPool.commonPool();
 
     @PostMapping("/documents/upload")
     @ResponseStatus(HttpStatus.CREATED)
@@ -107,9 +116,24 @@ public class DocumentController {
     }
 
     public void processOcrAndWorkflow(UUID inboxId, String tenantId, byte[] bytes, String filename, String contentType) {
+        // Only one OCR run per row: the run starts only if it moves the row from
+        // 'pending' to 'in_progress' itself. A second run scheduled for the same
+        // row (an upload and a retry, or two retries) finds it already taken.
         try {
-            updateOcrStatus(tenantId, inboxId, "in_progress", null);
+            if (!claimPendingOcr(tenantId, inboxId)) {
+                log.info("OCR skipped for inbox_id={}: row is no longer pending", inboxId);
+                return;
+            }
+        } catch (Exception e) {
+            log.warn("OCR claim failed for inbox_id={}: {}", inboxId, e.getMessage());
+            return;
+        }
+        runClaimedOcr(inboxId, tenantId, bytes, filename, contentType);
+    }
 
+    /** OCR, then parse + route, on a row this run has already moved to 'in_progress'. */
+    void runClaimedOcr(UUID inboxId, String tenantId, byte[] bytes, String filename, String contentType) {
+        try {
             var ocrResult = ocrFactory.getPrimaryProvider().process(bytes, filename, contentType);
             String ocrText = ocrResult.text();
             String ocrProvider = ocrResult.providerName();
@@ -126,6 +150,104 @@ public class DocumentController {
             log.warn("OCR failed for inbox_id={}: {}", inboxId, e.getMessage());
             saveOcrFailed(tenantId, inboxId, e.getMessage());
         }
+    }
+
+    /** Moves the row from 'pending' to 'in_progress'; false when another run already did, or the row is gone. */
+    public boolean claimPendingOcr(String tenantId, UUID inboxId) {
+        Boolean claimed = tx.execute(status -> {
+            jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
+                    Map.of("tid", tenantId), String.class);
+            int updated = jdbc.update(
+                    """
+                    UPDATE documents_inbox
+                    SET ocr_status = 'in_progress', ocr_error = NULL, ocr_started_at = NOW()
+                    WHERE inbox_id = :id AND tenant_id = CAST(:tid AS uuid) AND ocr_status = 'pending'
+                    """,
+                    Map.of("id", inboxId, "tid", tenantId));
+            return updated == 1;
+        });
+        return Boolean.TRUE.equals(claimed);
+    }
+
+    // ---- POST /v1/documents/inbox/{inbox_id}/retry-ocr ----
+
+    /**
+     * Re-runs OCR (then parse + route) on an inbox row whose OCR failed or never started.
+     * The row goes back to 'pending' and the background run claims it; a row already
+     * 'in_progress' or 'completed' is refused, so a retry never starts a second run.
+     */
+    @PostMapping({"/documents/inbox/{id}/retry-ocr"})
+    public Map<String, Object> retryOcr(@PathVariable UUID id) {
+        String tenantId = TenantContextHolder.getTenantId();
+        String userId = TenantContextHolder.getUserId();
+
+        // Committed before the background run starts, so the run sees the row as 'pending'.
+        Map<String, Object> row = tx.execute(status -> resetOcrForRetry(tenantId, id));
+
+        String key = (String) row.get("s3_key");
+        String filename = row.get("original_filename") != null ? (String) row.get("original_filename") : "upload";
+        String contentType = row.get("mime_type") != null ? (String) row.get("mime_type") : "application/octet-stream";
+
+        auditService.emit(tenantId, userId, "ocr.retried", "documents_inbox", id.toString(),
+                null, Map.of("ocr_status", "pending"), null);
+
+        retryExecutor.execute(() -> {
+            try {
+                TenantContextHolder.set(new AuthClaims(null, tenantId, null));
+                if (!claimPendingOcr(tenantId, id)) {
+                    log.info("OCR retry skipped for inbox_id={}: another run has the row", id);
+                    return;
+                }
+                byte[] bytes;
+                try {
+                    bytes = storageFactory.getStorage().retrieve(key);
+                } catch (Exception e) {
+                    log.warn("OCR retry could not read the stored file for inbox_id={}: {}", id, e.getMessage());
+                    saveOcrFailed(tenantId, id, "stored file could not be read for OCR retry");
+                    return;
+                }
+                runClaimedOcr(id, tenantId, bytes, filename, contentType);
+            } catch (Exception e) {
+                log.warn("OCR retry failed for inbox_id={}: {}", id, e.getMessage());
+            } finally {
+                TenantContextHolder.clear();
+            }
+        });
+
+        log.info("OCR retry scheduled: inbox_id={} tenant={}", id, tenantId);
+        Map<String, Object> out = new HashMap<>();
+        out.put("inbox_id", id.toString());
+        out.put("ocr_status", "pending");
+        return out;
+    }
+
+    /**
+     * Puts a failed / pending row back to 'pending' and returns its storage key and name.
+     * 404 for an unknown or other-tenant id; 422 for a row in any other OCR state.
+     */
+    Map<String, Object> resetOcrForRetry(String tenantId, UUID inboxId) {
+        jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
+                Map.of("tid", tenantId), String.class);
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                """
+                UPDATE documents_inbox
+                SET ocr_status = 'pending', ocr_error = NULL
+                WHERE inbox_id = :id AND tenant_id = CAST(:tid AS uuid)
+                  AND ocr_status IN ('failed', 'pending')
+                RETURNING inbox_id, s3_key, original_filename, mime_type
+                """,
+                Map.of("id", inboxId, "tid", tenantId));
+        if (!rows.isEmpty()) {
+            return rows.get(0);
+        }
+        List<Map<String, Object>> current = jdbc.queryForList(
+                "SELECT ocr_status FROM documents_inbox WHERE inbox_id = :id AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("id", inboxId, "tid", tenantId));
+        if (current.isEmpty()) {
+            throw new NotFoundException("document not found");
+        }
+        throw new AppValidationException(
+                "OCR can only be retried after it failed (status: " + current.get(0).get("ocr_status") + ")");
     }
 
     @Transactional
