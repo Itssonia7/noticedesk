@@ -8,11 +8,13 @@ import { type DraftOptions } from "@/components/drafts/draft-options";
 import { DraftPane } from "@/components/drafts/draft-pane";
 import { DraftProgressCard } from "@/components/drafts/draft-progress-card";
 import { DraftToolbar } from "@/components/drafts/draft-toolbar";
+import { FindingsPanel } from "@/components/drafts/findings-panel";
 import { RegenerateDialog } from "@/components/drafts/regenerate-dialog";
 import { VerificationPanel } from "@/components/drafts/verification-panel";
 import { RateLimitNotice } from "@/components/ui/rate-limit-notice";
 import { useToast } from "@/components/ui/toast";
 import {
+  approveDraft,
   fetchDraft,
   fetchDraftVersions,
   fetchTriage,
@@ -130,6 +132,21 @@ export function DraftTab({ noticeId, matterId }: Props) {
       />
     ) : null;
 
+  async function handleApprove() {
+    if (!draft) return;
+    setError(null);
+    try {
+      await approveDraft(draft.draft_id);
+      await loadVersions();
+      await loadDraft(draft.draft_id);
+      toast(`Draft v${draft.version} marked final`, "success");
+    } catch (e: unknown) {
+      // 409: blocking findings opened since the draft was loaded; reload to show them
+      setError(e instanceof Error ? e.message : "approval failed");
+      await loadDraft(draft.draft_id);
+    }
+  }
+
   function handleExport(mode: "filing" | "client" | "internal") {
     if (!draft) return;
     // Sprint 5 slice 7 wires the actual /v1/drafts/{id}/export endpoint.
@@ -167,8 +184,18 @@ export function DraftTab({ noticeId, matterId }: Props) {
         onCompare={() => setCompareOpen(true)}
         onRegenerate={() => setRegenOpen(true)}
         onExport={handleExport}
+        onApprove={() => void handleApprove()}
         busy={busy || rateLimit.countdown !== null}
       />
+      {!busy ? (
+        <FindingsPanel
+          draftId={draft.draft_id}
+          findings={draft.findings ?? []}
+          blockedReason={draft.blocked ? draft.blocked_reason ?? null : null}
+          canOverride={draft.can_override ?? false}
+          onChanged={() => void loadDraft(draft.draft_id)}
+        />
+      ) : null}
       {rateLimitNotice ? <div className="mx-6 mt-4">{rateLimitNotice}</div> : null}
       {busy ? (
         // Regenerate path: swap the split-pane for the same progress card

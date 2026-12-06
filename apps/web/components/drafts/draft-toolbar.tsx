@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, GitCompare, RefreshCw } from "lucide-react";
+import { CheckCircle2, Download, GitCompare, RefreshCw } from "lucide-react";
 
 import { formatShortLabel, toneLabel } from "@/components/drafts/draft-options";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ interface Props {
   onCompare: () => void;
   onRegenerate: () => void;
   onExport: (mode: "filing" | "client" | "internal") => void;
+  onApprove: () => void;
   busy?: boolean;
 }
 
@@ -24,8 +25,11 @@ export function DraftToolbar({
   onCompare,
   onRegenerate,
   onExport,
+  onApprove,
   busy,
 }: Props) {
+  // open blocking findings: export and approval are refused by the backend (409), so the controls are disabled here
+  const blockedReason = current.blocked ? current.blocked_reason ?? "Open blocking findings" : null;
   const c = current.citation_summary ?? {};
   const verified = (c["verified"] as number) ?? 0;
   const partial = (c["partial"] as number) ?? 0;
@@ -67,8 +71,27 @@ export function DraftToolbar({
         <Button variant="ghost" size="sm" onClick={onRegenerate} disabled={busy}>
           <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden /> Regenerate with options…
         </Button>
-        <ExportMenu onExport={onExport} />
+        {blockedReason ? (
+          <Button variant="ghost" size="sm" disabled title={blockedReason}>
+            <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden /> Export to Word
+          </Button>
+        ) : (
+          <ExportMenu onExport={onExport} />
+        )}
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={onApprove}
+          disabled={busy || !!blockedReason || current.status === "final"}
+          title={blockedReason ?? undefined}
+        >
+          <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" aria-hidden />
+          {current.status === "final" ? "Final" : "Mark final"}
+        </Button>
       </div>
+      {blockedReason ? (
+        <p className="w-full text-[12px] text-alarm">Export and approval disabled: {blockedReason}</p>
+      ) : null}
     </header>
   );
 }
