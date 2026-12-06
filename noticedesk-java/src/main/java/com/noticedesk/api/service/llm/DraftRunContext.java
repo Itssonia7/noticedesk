@@ -1,5 +1,7 @@
 package com.noticedesk.api.service.llm;
 
+import com.noticedesk.api.service.privacy.PromptPrivacyGuard;
+
 import java.util.UUID;
 
 /**
@@ -15,12 +17,15 @@ public final class DraftRunContext implements AutoCloseable {
     private final UUID tenantId;
     private final UUID draftId;
     private final DraftRunGuard guard;
+    private final PromptPrivacyGuard privacy;
     private final DraftRunContext previous;
 
-    private DraftRunContext(UUID tenantId, UUID draftId, DraftRunGuard guard, DraftRunContext previous) {
+    private DraftRunContext(UUID tenantId, UUID draftId, DraftRunGuard guard, PromptPrivacyGuard privacy,
+                            DraftRunContext previous) {
         this.tenantId = tenantId;
         this.draftId = draftId;
         this.guard = guard;
+        this.privacy = privacy;
         this.previous = previous;
     }
 
@@ -34,9 +39,22 @@ public final class DraftRunContext implements AutoCloseable {
      * counted by it, and it stops the run after too many failed calls in a row.
      */
     public static DraftRunContext open(UUID tenantId, UUID draftId, DraftRunGuard guard) {
-        DraftRunContext ctx = new DraftRunContext(tenantId, draftId, guard, CURRENT.get());
+        return open(tenantId, draftId, guard, null);
+    }
+
+    /**
+     * As {@link #open(UUID, UUID, DraftRunGuard)}; with a {@code privacy} guard every model provider
+     * {@link LlmFactory} hands out on this thread checks each outgoing prompt for the run's real client identifiers.
+     */
+    public static DraftRunContext open(UUID tenantId, UUID draftId, DraftRunGuard guard, PromptPrivacyGuard privacy) {
+        DraftRunContext ctx = new DraftRunContext(tenantId, draftId, guard, privacy, CURRENT.get());
         CURRENT.set(ctx);
         return ctx;
+    }
+
+    /** The outgoing-prompt privacy guard of this run, or null. */
+    public PromptPrivacyGuard privacy() {
+        return privacy;
     }
 
     /** The failure guard of this run, or null. */

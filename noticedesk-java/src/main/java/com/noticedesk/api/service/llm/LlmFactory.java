@@ -98,11 +98,24 @@ public class LlmFactory {
 
     private LlmProvider getOrCreate(String providerName, String model) {
         String key = providerName + ":" + model;
-        return cache.computeIfAbsent(key, k -> {
+        LlmProvider provider = cache.computeIfAbsent(key, k -> {
             LlmProvider p = build(providerName, model);
             log.info("llm_provider_created provider={} model={}", p.getName(), p.getModel());
             return p;
         });
+        return guarded(provider);
+    }
+
+    /**
+     * {@code provider} wrapped in the outgoing-prompt privacy check of the draft run open on this thread
+     * ({@link DraftRunContext#privacy()}); the provider itself outside a guarded run.
+     */
+    public static LlmProvider guarded(LlmProvider provider) {
+        DraftRunContext run = DraftRunContext.current();
+        if (run == null || run.privacy() == null || provider == null || provider instanceof PrivacyGuardedLlmProvider) {
+            return provider;
+        }
+        return new PrivacyGuardedLlmProvider(provider, run.privacy());
     }
 
     private LlmProvider build(String providerName, String model) {
