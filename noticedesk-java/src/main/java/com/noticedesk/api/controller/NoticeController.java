@@ -43,6 +43,16 @@ public class NoticeController {
             "assessment_year", "authority", "din_or_rfn", "notice_number", "issue",
             "assigned_to", "ingest_channel", "lifecycle_status");
 
+    /** Update fields whose column is not text: the JSON value (a string) is cast, or the UPDATE fails with a 500. */
+    static final Map<String, String> TYPED_FIELDS = Map.of(
+            "due_date", "date", "issue_date", "date", "hearing_date", "date", "assigned_to", "uuid");
+
+    /** ":field", cast to the column's type when it is not text. */
+    static String typedParameter(String field) {
+        String type = TYPED_FIELDS.get(field);
+        return type == null ? ":" + field : "CAST(:" + field + " AS " + type + ")";
+    }
+
     private final NamedParameterJdbcTemplate jdbc;
     private final AuditService auditService;
     private final AppProperties properties;
@@ -420,8 +430,9 @@ public class NoticeController {
         for (Map.Entry<String, Object> entry : body.entrySet()) {
             String field = toSnakeCase(entry.getKey());
             if (ALLOWED_UPDATE_FIELDS.contains(field)) {
-                setClauses.add(field + " = :" + field);
-                params.put(field, entry.getValue());
+                setClauses.add(field + " = " + typedParameter(field));
+                Object value = entry.getValue();
+                params.put(field, value instanceof String str && str.isBlank() && TYPED_FIELDS.containsKey(field) ? null : value);
             }
         }
 
@@ -528,7 +539,7 @@ public class NoticeController {
                 WHERE a.entity_type = 'notices' AND a.entity_id = :nid
                 ORDER BY a.timestamp DESC
                 """,
-                Map.of("nid", id.toString()));
+                Map.of("nid", id));   // audit_logs.entity_id is a uuid: a String parameter answered 500
 
         return events.stream().map(HashMap::new).map(m -> (Map<String, Object>) m).toList();
     }
