@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -119,24 +120,30 @@ public class WorkflowDispatcher {
             sectionsJson = "[]";
         }
 
+        Map<String, Object> params = new HashMap<>();
+        params.put("tid",     tenantId);
+        params.put("mid",     UUID.fromString(matterId));
+        params.put("version", version);
+        params.put("sections", sectionsJson);
+        params.put("note",    internalNote);
+        params.put("model",   resp.model() != null ? resp.model() : "stub");
+        params.put("userId",  userId != null ? UUID.fromString(userId) : null);
+        params.put("tone",    job.get("tone"));
+        params.put("noticeId", UUID.fromString(noticeId));
+        params.put("formatProfile", job.getOrDefault("format_profile", "full_submission"));
         UUID draftId = jdbc.queryForObject(
                 """
                 INSERT INTO drafts
                     (tenant_id, matter_id, version, status, content, sections,
-                     internal_partner_note, model_used, generated_by_user_id)
+                     internal_partner_note, model_used, generated_by_user_id,
+                     tone, notice_id, format_profile, generated_at)
                 VALUES
-                    (:tid, :mid, :version, 'draft', :sections::jsonb, :sections::jsonb,
-                     :note, :model, :userId)
+                    (CAST(:tid AS uuid), :mid, :version, 'draft', CAST(:sections AS jsonb), CAST(:sections AS jsonb),
+                     :note, :model, :userId,
+                     :tone, :noticeId, :formatProfile, NOW())
                 RETURNING draft_id
                 """,
-                Map.of(
-                        "tid",     tenantId,
-                        "mid",     UUID.fromString(matterId),
-                        "version", version,
-                        "sections", sectionsJson,
-                        "note",    internalNote,
-                        "model",   resp.model() != null ? resp.model() : "stub",
-                        "userId",  userId != null ? UUID.fromString(userId) : null),
+                params,
                 UUID.class);
 
         log.info("draft_persisted draft_id={} version={} sections={}", draftId, version, sections.size());

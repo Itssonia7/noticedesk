@@ -1863,8 +1863,30 @@ model (checks, storage, golden drafts unchanged); a new layout layer (`service/l
 - Tests: `MigrationV30Test` (3: the schema reader sees both columns, the file has the idempotent forms, the CHECK
   values, the index and the 0024 backfill; V30 is the only version 30).
 
+## (b54) Java backend: the reply format and tone the website sends are validated, stored and returned (06-12-2026)
+
+- **`POST /v1/notices/{id}/draft`** reads the website's body (`tone`, `partner_instructions`,
+  `include_cross_registration`, `format_profile`; from `apps/web/lib/api.ts` `GenerateDraftBody`, sent by
+  `components/matters/draft-tab.tsx` with the choices of `draft-options.tsx` / `regenerate-dialog.tsx`). Allowed
+  `format_profile`: `full_submission` (default), `tabular_reconciliation`, `adjournment`, the Python route's Literal and
+  the V30 CHECK. Tone: `formal` (default), `assertive`, `conciliatory` (V15 CHECK). An unknown value is a 400 before
+  any database or model call (Python answered 422 through pydantic; the brief for this step asked for 400);
+  `partner_instructions` over 4,000 characters is a 400 as in Python. The response adds `format_profile`.
+- **Stored**: `WorkflowDispatcher.dispatchGenerateDraft` writes `tone`, `notice_id`, `format_profile` and `generated_at`
+  on the new draft row (it also now casts the tenant id to uuid; the old INSERT bound it as text). A section edit
+  carries `notice_id` and `format_profile` onto the new version, as Python does.
+- **Returned**: `GET /v1/drafts/{id}` and `GET /v1/matters/{id}/drafts` include `format_profile` and `notice_id`.
+- Not done here: the one-shot prompt does not yet use the format, tone or partner instructions (step 3, (b55)).
+- Verified once on the local Postgres 16 with a stub model: generate with `adjournment` -> GET returns it, an edit keeps
+  it, the list shows it.
+- Tests: `DraftFormatProfileTest` (7: snake_case body read; each allowed format accepted and passed to the job with tone,
+  instructions and notice; unknown format 400 with nothing dispatched; unknown tone 400; absent format / empty body
+  default to `full_submission`; GET returns the stored format and notice; the dispatcher's INSERT stores format, tone and
+  notice). `ControllerSqlMatchesMigrationsTest` now also checks `WorkflowDispatcher`.
+
 ## (c) Verification
 
+- Offline unit suite (`mvn test`): **766 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b54).
 - Offline unit suite (`mvn test`): **757 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b53).
 - Offline unit suite (`mvn test`): **754 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b52).
 - Offline unit suite (`mvn test`): **747 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b51).

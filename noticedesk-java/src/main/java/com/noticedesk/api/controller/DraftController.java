@@ -1,6 +1,7 @@
 package com.noticedesk.api.controller;
 
 import com.noticedesk.api.config.AppProperties;
+import com.noticedesk.api.exception.AppException;
 import com.noticedesk.api.exception.AppValidationException;
 import com.noticedesk.api.exception.NotFoundException;
 import com.noticedesk.api.service.AuditService;
@@ -45,6 +46,15 @@ public class DraftController {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    /** Reply formats the partner can choose (same values as the drafts.format_profile CHECK, V30). */
+    public static final List<String> FORMAT_PROFILES = List.of("full_submission", "tabular_reconciliation", "adjournment");
+    public static final String DEFAULT_FORMAT_PROFILE = "full_submission";
+    /** Tones the partner can choose (same values as the drafts.tone CHECK, V15). */
+    public static final List<String> TONES = List.of("formal", "assertive", "conciliatory");
+    public static final String DEFAULT_TONE = "formal";
+    /** Longest partner instruction accepted (as the Python route). */
+    static final int MAX_PARTNER_INSTRUCTIONS = 4000;
+
     // ---- POST /v1/notices/{id}/draft ----
 
     @PostMapping("/notices/{id}/draft")
@@ -55,6 +65,15 @@ public class DraftController {
             @RequestBody(required = false) GenerateDraftRequest request) {
         String tenantId = TenantContextHolder.getTenantId();
         String userId = TenantContextHolder.getUserId();
+
+        // Validate the choices before anything else; an unknown value is a 400, not a silent default.
+        String formatProfile = choice(request != null ? request.formatProfile() : null,
+                FORMAT_PROFILES, DEFAULT_FORMAT_PROFILE, "format_profile");
+        String tone = choice(request != null ? request.tone() : null, TONES, DEFAULT_TONE, "tone");
+        if (request != null && request.partnerInstructions() != null
+                && request.partnerInstructions().length() > MAX_PARTNER_INSTRUCTIONS) {
+            throw badRequest("partner_instructions is longer than " + MAX_PARTNER_INSTRUCTIONS + " characters");
+        }
 
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                 Map.of("tid", tenantId), String.class);
@@ -75,11 +94,11 @@ public class DraftController {
         job.put("matter_id", matterId.toString());
         job.put("tenant_id", tenantId);
         job.put("user_id", userId);
-        if (request != null) {
-            if (request.tone() != null) job.put("tone", request.tone());
-            if (request.partnerInstructions() != null) job.put("partner_instructions", request.partnerInstructions());
-            job.put("include_cross_registration", Boolean.TRUE.equals(request.includeCrossRegistration()));
-        }
+        job.put("tone", tone);
+        job.put("format_profile", formatProfile);
+        job.put("partner_instructions", request != null && request.partnerInstructions() != null
+                ? request.partnerInstructions() : "");
+        job.put("include_cross_registration", request != null && Boolean.TRUE.equals(request.includeCrossRegistration()));
 
         // Commit read transaction context, then call workflow
         Map<String, Object> result = workflowDispatcher.dispatchGenerateDraft(job);
@@ -92,13 +111,15 @@ public class DraftController {
 
         log.info("Draft generated: draft_id={} notice_id={} version={} tenant={}", draftId, id, version, tenantId);
 
-        return Map.of(
-                "draft_id", draftId,
-                "notice_id", id,
-                "matter_id", matterId,
-                "version", version,
-                "citation_summary", result.getOrDefault("citationSummary", Map.of()),
-                "sections_kept", result.getOrDefault("sectionsKept", 0));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("draft_id", draftId);
+        out.put("notice_id", id);
+        out.put("matter_id", matterId);
+        out.put("version", version);
+        out.put("format_profile", formatProfile);
+        out.put("citation_summary", result.getOrDefault("citationSummary", Map.of()));
+        out.put("sections_kept", result.getOrDefault("sectionsKept", 0));
+        return out;
     }
 
     // ---- GET /v1/matters/{id}/drafts ----
@@ -113,7 +134,7 @@ public class DraftController {
 
         List<Map<String, Object>> rows = jdbc.queryForList(
                 """
-                SELECT d.draft_id, d.version, d.status, d.tone,
+                SELECT d.draft_id, d.version, d.status, d.tone, d.format_profile, d.notice_id,
                        d.model_used, d.prompt_version,
                        d.citation_summary::text AS citation_summary_json, d.generated_at,
                        u.name AS generated_by_name
@@ -131,6 +152,8 @@ public class DraftController {
             d.put("version", r.get("version"));
             d.put("status", r.get("status"));
             d.put("tone", r.get("tone"));
+            d.put("format_profile", r.get("format_profile"));
+            d.put("notice_id", r.get("notice_id") != null ? r.get("notice_id").toString() : null);
             d.put("model_used", r.get("model_used"));
             d.put("prompt_version", r.get("prompt_version"));
             d.put("citation_summary", readJson(r.get("citation_summary_json"), null));
@@ -156,7 +179,7 @@ public class DraftController {
 
         var draftRows = jdbc.queryForList(
                 """
-                SELECT d.draft_id, d.matter_id, d.version, d.status, d.tone,
+                SELECT d.draft_id, d.matter_id, d.version, d.status, d.tone, d.format_profile, d.notice_id,
                        d.model_used, d.prompt_version, d.sections::text AS sections_json,
                        d.citation_summary::text AS citation_summary_json,
                        d.paragraph_to_source_map::text AS paragraph_to_source_map_json,
@@ -211,6 +234,8 @@ public class DraftController {
         draft.put("version", row.get("version"));
         draft.put("status", row.get("status"));
         draft.put("tone", row.get("tone"));
+        draft.put("format_profile", row.get("format_profile"));
+        draft.put("notice_id", row.get("notice_id") != null ? row.get("notice_id").toString() : null);
         draft.put("model_used", row.get("model_used"));
         draft.put("prompt_version", row.get("prompt_version"));
         draft.put("sections", readJson(row.get("sections_json"), List.of()));
@@ -256,7 +281,7 @@ public class DraftController {
                        citation_summary::text AS citation_summary_json,
                        paragraph_to_source_map::text AS paragraph_to_source_map_json,
                        internal_partner_note, tone, model_used, prompt_version,
-                       edits_log::text AS edits_log_json
+                       edits_log::text AS edits_log_json, notice_id, format_profile
                 FROM drafts WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)
                 """,
                 Map.of("did", id, "tid", tenantId));
@@ -331,14 +356,18 @@ public class DraftController {
         params.put("note", newNote);
         params.put("edits", toJsonString(editsLog));
         params.put("uid", userId);
+        // The edited version answers the same notice in the same format.
+        params.put("notice_id", existing.get("notice_id"));
+        params.put("format_profile", existing.get("format_profile"));
         UUID newDraftId = jdbc.queryForObject(
                 """
                 INSERT INTO drafts (tenant_id, matter_id, version, status, model_used, prompt_version, tone,
                                     sections, citation_summary, paragraph_to_source_map, internal_partner_note,
-                                    edits_log, content, generated_at, generated_by_user_id)
+                                    edits_log, content, generated_at, generated_by_user_id, notice_id, format_profile)
                 VALUES (CAST(:tid AS uuid), :mid, :version, 'draft', :model, :pv, :tone,
                         CAST(:sections AS jsonb), CAST(:csum AS jsonb), CAST(:pmap AS jsonb), :note,
-                        CAST(:edits AS jsonb), CAST(:sections AS jsonb), NOW(), CAST(:uid AS uuid))
+                        CAST(:edits AS jsonb), CAST(:sections AS jsonb), NOW(), CAST(:uid AS uuid),
+                        :notice_id, :format_profile)
                 RETURNING draft_id
                 """,
                 params,
@@ -494,6 +523,19 @@ public class DraftController {
         }
     }
 
+    /** The value when it is one of {@code allowed}, the default when absent or blank; otherwise a 400. */
+    static String choice(String value, List<String> allowed, String defaultValue, String field) {
+        if (value == null || value.isBlank()) return defaultValue;
+        if (!allowed.contains(value)) {
+            throw badRequest(field + " must be one of " + String.join(", ", allowed) + " (got: " + value + ")");
+        }
+        return value;
+    }
+
+    private static AppException badRequest(String message) {
+        return new AppException(message, "validation_error", 400);
+    }
+
     /** A JSONB column selected as text, parsed; the fallback when it is NULL or unreadable. */
     static Object readJson(Object text, Object fallback) {
         if (text == null) return fallback;
@@ -519,9 +561,13 @@ public class DraftController {
             @JsonProperty("body_html") @JsonAlias("bodyHtml") String bodyHtml,
             @JsonProperty("internal_partner_note") @JsonAlias("internalPartnerNote") String internalPartnerNote) {}
 
-    /** The website sends snake_case (partner_instructions, include_cross_registration); camelCase is still accepted. */
+    /**
+     * The website sends snake_case (partner_instructions, include_cross_registration, format_profile);
+     * camelCase is still accepted.
+     */
     public record GenerateDraftRequest(
             String tone,
             @JsonProperty("partner_instructions") @JsonAlias("partnerInstructions") String partnerInstructions,
-            @JsonProperty("include_cross_registration") @JsonAlias("includeCrossRegistration") Boolean includeCrossRegistration) {}
+            @JsonProperty("include_cross_registration") @JsonAlias("includeCrossRegistration") Boolean includeCrossRegistration,
+            @JsonProperty("format_profile") @JsonAlias("formatProfile") String formatProfile) {}
 }
