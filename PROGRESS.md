@@ -1884,8 +1884,40 @@ model (checks, storage, golden drafts unchanged); a new layout layer (`service/l
   default to `full_submission`; GET returns the stored format and notice; the dispatcher's INSERT stores format, tone and
   notice). `ControllerSqlMatchesMigrationsTest` now also checks `WorkflowDispatcher`.
 
+## (b55) Java one-shot drafting: REGIME GUIDANCE and REPLY FORMAT blocks (port of Python regime_guidance) (06-12-2026)
+
+- **Comparison, `drafting_v4.md`**: the Java `prompts/drafting_v4.md` (284 lines, "Drafting Agent Prompt v2 (v4 System
+  Architecture)", used by `agent/DraftingAgent`, the RAG pipeline) is a different prompt from the Python
+  `apps/api/app/agents/prompts/drafting_v4.md` (335 lines, the Nov 2026 audit version with the REGIME GUIDANCE / REPLY
+  FORMAT placeholders, the regime-scoped authority rule, the s.73(8) / DRC-01A / s.155 accuracy fixes). They share
+  only the file name. The Java one-shot path (`WorkflowDispatcher.dispatchGenerateDraft`, what the website's draft
+  button runs) loads neither: it uses `prompts/drafting_v1.md` as the system prompt, which has the same 15-section
+  numbering the format profiles refer to.
+- **What the port needed**: one class and the prompt assembly, no v7 class touched, so it is done:
+  `workflow/RegimeGuidance` (`regimeForLaw`: IT / INCOME TAX / INCOME_TAX -> DIRECT, else INDIRECT;
+  `hearingProvision`: s.144B(6)(vii) r/w s.144B(7) for Income Tax, s.61 r/w s.75(4) CGST for ASMT, else s.75(4) CGST;
+  `renderRegimeGuidance`; `renderFormatProfile` with the Python text verbatim, unknown -> full submission), and
+  `WorkflowDispatcher.buildUserPrompt` adding, after the matter context, the REGIME GUIDANCE block (from the notice's
+  law and type), the REPLY FORMAT block (from the stored / requested `format_profile`, (b54)) and PARTNER INSTRUCTIONS
+  (tone and free text, which the one-shot path ignored before), under the Python v4 headings. About 140 lines of Java
+  without tests.
+- **Pending**:
+  - The canonical-authority list of the Python REGIME GUIDANCE block (from `citation_whitelist.cases_for_regime`) is not
+    ported: the case list was deliberately not copied into Java in this step. The Java block keeps the regime scope line
+    and the hearing provision only.
+  - The one-shot system prompt is still `drafting_v1.md`; it does not carry the Python v4 rules (regime-scoped authorities,
+    "the REPLY FORMAT block may override the 15-section list but sections 13 and 14 are always emitted", the legal-accuracy
+    fixes). Next step: decide whether the one-shot path should move to the Python v4 system prompt text (a prompt content
+    change, partner review), or whether the draft button should run the v7 pipeline instead.
+  - The one-shot user prompt still passes the matter context as a raw map (client name and PAN included); nothing on this
+    path is anonymised.
+- Tests: `RegimeGuidanceTest` (7: Income Tax is DIRECT with s.144B(6)(vii) / 144B(7) and never s.142(2); GST is INDIRECT
+  with s.75(4); ASMT hearing s.61 r/w s.75(4); the three profiles and an unknown one render; the user prompt carries regime,
+  format, tone and instructions without placeholders; defaults; the dispatcher sends the assembled prompt to the model).
+
 ## (c) Verification
 
+- Offline unit suite (`mvn test`): **773 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b55).
 - Offline unit suite (`mvn test`): **766 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b54).
 - Offline unit suite (`mvn test`): **757 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b53).
 - Offline unit suite (`mvn test`): **754 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b52).

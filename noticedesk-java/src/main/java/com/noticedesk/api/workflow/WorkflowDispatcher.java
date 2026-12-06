@@ -80,7 +80,7 @@ public class WorkflowDispatcher {
 
         // ---- 2. Call drafting LLM ------------------------------------------
         String systemPrompt = loadSystemPrompt();
-        String userPrompt   = buildUserPrompt(ctx, tenantId);
+        String userPrompt   = buildUserPrompt(ctx, job);
 
         LlmProvider llm = llmFactory.getLlmForAgent("drafting");
         LlmResponse resp = llm.generateText(
@@ -177,8 +177,26 @@ public class WorkflowDispatcher {
         return "You are a drafting agent. Produce a JSON reply draft with sections array.";
     }
 
-    private String buildUserPrompt(Map<String, Object> ctx, String tenantId) {
-        return "Matter context:\n" + ctx.toString();
+    /**
+     * The matter context, then the REGIME GUIDANCE block (from the notice's law and type), the REPLY FORMAT
+     * block (from the partner's format choice) and the partner's tone and instructions, under the same
+     * headings as the Python drafting prompt v4.
+     */
+    static String buildUserPrompt(Map<String, Object> ctx, Map<String, Object> job) {
+        String law = ctx.get("law") != null ? ctx.get("law").toString() : null;
+        String documentType = ctx.get("document_type") != null ? ctx.get("document_type").toString() : null;
+        Object instructions = job.get("partner_instructions");
+        Object tone = job.get("tone");
+        return "Matter context:\n" + ctx
+                + "\n\nREGIME GUIDANCE (authorities + hearing provision for THIS notice's law)\n\n"
+                + RegimeGuidance.renderRegimeGuidance(law, documentType)
+                + "\n\nREPLY FORMAT\n\n"
+                + RegimeGuidance.renderFormatProfile((String) job.get("format_profile"))
+                + "\n\nPARTNER INSTRUCTIONS\n\n"
+                + "Tone: " + (tone != null ? tone : "formal") + "\n"
+                + "Free-text instructions: "
+                + (instructions != null && !instructions.toString().isBlank() ? instructions : "(none)")
+                + "\n\nGenerate the reply now.";
     }
 
     private static String extractFenced(String s) {
