@@ -6,6 +6,7 @@ import { Sidebar } from "@/components/sidebar";
 import { DemoBanner } from "@/components/shell/demo-banner";
 import { Topbar } from "@/components/shell/topbar";
 import { fetchInbox } from "@/lib/api";
+import { installUnauthorizedRedirect } from "@/lib/auth-redirect";
 
 const POLL_MS = 15000;
 
@@ -23,6 +24,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore — the next tick will retry.
     }
+  }, []);
+
+  useEffect(() => {
+    installUnauthorizedRedirect();
   }, []);
 
   useEffect(() => {

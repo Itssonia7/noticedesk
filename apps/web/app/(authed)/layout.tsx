@@ -2,14 +2,14 @@ import { redirect } from "next/navigation";
 
 import { AppShell } from "@/components/shell/app-shell";
 import { ToastProvider } from "@/components/ui/toast";
-import { readDevSession } from "@/lib/session";
+import { checkSession } from "@/lib/session";
 
-export default function AuthedLayout({
+export default async function AuthedLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  if (!readDevSession()) {
+  if ((await checkSession()) === "signed-out") {
     redirect("/login");
   }
   return (

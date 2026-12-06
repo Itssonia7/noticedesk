@@ -1,30 +1,39 @@
 /**
- * Sprint 1 session helpers.
+ * Session helpers (server side).
  *
- * Real auth provider (Clerk) is wired in once the India-region availability
- * decision lands. Until then, the dev-login route stores user_id + tenant_id
- * in an httpOnly cookie and the dashboard reads it through to the API as
- * X-Dev-* headers. Production environments REJECT this cookie path; the API
- * will return 401 unless ENVIRONMENT=development.
+ * Sign-in happens on the Java backend (POST /v1/auth/login), which answers with
+ * a short-lived signed session token in an HttpOnly, Secure, SameSite=Strict
+ * cookie. The browser only ever talks to this Next.js app; the route handlers
+ * under app/api/* forward that cookie to the backend (see lib/proxy.ts), which
+ * verifies it on every request. Nothing here decides who the user is.
  */
 
 import { cookies } from "next/headers";
 
-export const DEV_SESSION_COOKIE = "noticedesk_dev_session";
+export const SESSION_COOKIE = "nd_session";
 
-export interface DevSession {
-  user_id: string;
-  tenant_id: string;
+export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:9090";
+
+export function readSessionToken(): string | null {
+  const value = cookies().get(SESSION_COOKIE)?.value;
+  return value ? value : null;
 }
 
-export function readDevSession(): DevSession | null {
-  const raw = cookies().get(DEV_SESSION_COOKIE)?.value;
-  if (!raw) return null;
+/**
+ * "signed-out" when there is no session cookie or the backend rejects it (401).
+ * Any other failure (backend unreachable) is not treated as signed out: the page
+ * renders and its data calls report the error; the backend still refuses them.
+ */
+export async function checkSession(): Promise<"signed-in" | "signed-out"> {
+  const token = readSessionToken();
+  if (!token) return "signed-out";
   try {
-    const parsed = JSON.parse(raw) as DevSession;
-    if (!parsed.user_id || !parsed.tenant_id) return null;
-    return parsed;
+    const res = await fetch(`${API_BASE}/v1/session`, {
+      headers: { cookie: `${SESSION_COOKIE}=${token}` },
+      cache: "no-store",
+    });
+    return res.status === 401 ? "signed-out" : "signed-in";
   } catch {
-    return null;
+    return "signed-in";
   }
 }

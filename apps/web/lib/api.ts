@@ -1,7 +1,9 @@
-// Browser-side API client. The Next.js dev session cookie is read on the
-// server only, so client components proxy through Next.js route handlers
-// (under app/api/*) rather than calling the FastAPI directly. Server
-// components fetch the API directly.
+// Browser-side API client. The session cookie is HttpOnly, so client
+// components call this app's route handlers (under app/api/*), which forward
+// the cookie to the Java backend (lib/proxy.ts). A 401 sends the user to the
+// login page (lib/auth-redirect.ts).
+
+import { redirectToLogin } from "@/lib/auth-redirect";
 
 import type {
   InboxItem,
@@ -45,6 +47,7 @@ export async function uploadDocument(
       });
     }
     xhr.onload = () => {
+      if (xhr.status === 401) redirectToLogin();
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(xhr.response as UploadResponse);
       } else {

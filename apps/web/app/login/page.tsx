@@ -6,17 +6,18 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-// Phase 1 seed IDs — pre-filled so partners don't have to type UUIDs from
-// memory. Clerk replaces this whole form in Sprint 2.
-const SEED_TENANT = "11111111-1111-1111-1111-111111111111";
-const SEED_USER = "22222222-2222-2222-2222-222222222222";
+// Only a same-site path is followed after sign-in (no open redirect).
+function nextPath(): string {
+  const next = new URLSearchParams(window.location.search).get("next");
+  return next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\")
+    ? next
+    : "/dashboard";
+}
 
 export default function LoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("rohan@mehta-associates.in");
-  const [password, setPassword] = useState("dev");
-  const [tenantId, setTenantId] = useState(SEED_TENANT);
-  const [userId, setUserId] = useState(SEED_USER);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -25,11 +26,17 @@ export default function LoginPage() {
     setSubmitting(true);
     setError(null);
 
-    const res = await fetch("/api/dev-login", {
+    const res = await fetch("/api/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password, tenant_id: tenantId, user_id: userId }),
-    });
+      body: JSON.stringify({ email, password }),
+    }).catch(() => null);
+
+    if (!res) {
+      setError("could not reach the server");
+      setSubmitting(false);
+      return;
+    }
 
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
@@ -37,7 +44,7 @@ export default function LoginPage() {
       setSubmitting(false);
       return;
     }
-    router.push("/dashboard");
+    router.push(nextPath());
   }
 
   return (
@@ -45,7 +52,7 @@ export default function LoginPage() {
       <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-8 shadow-sm">
         <h1 className="text-2xl font-semibold text-navy">Sign in to NoticeDesk</h1>
         <p className="mt-1 text-sm text-slate-600">
-          Dev login (prefilled with the seed partner). Clerk arrives in Sprint 2.
+          Use the email and password your firm admin gave you.
         </p>
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
           <div className="space-y-1">
@@ -73,32 +80,6 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-sm font-medium text-navy" htmlFor="tenant">
-                Tenant ID
-              </label>
-              <Input
-                id="tenant"
-                placeholder="UUID"
-                required
-                value={tenantId}
-                onChange={(e) => setTenantId(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-sm font-medium text-navy" htmlFor="user">
-                User ID
-              </label>
-              <Input
-                id="user"
-                placeholder="UUID"
-                required
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
-              />
-            </div>
           </div>
           {error ? (
             <p className="text-sm text-red-600" role="alert">
