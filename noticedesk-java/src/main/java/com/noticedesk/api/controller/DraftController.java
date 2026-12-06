@@ -155,6 +155,12 @@ public class DraftController {
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                 Map.of("tid", tenantId), String.class);
 
+        // another firm's (or an unknown) matter is a 404, not an empty list
+        if (jdbc.queryForList("SELECT matter_id FROM matters WHERE matter_id = :mid AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("mid", id, "tid", tenantId)).isEmpty()) {
+            throw new NotFoundException("Matter not found: " + id);
+        }
+
         List<Map<String, Object>> rows = jdbc.queryForList(
                 """
                 SELECT d.draft_id, d.version, d.status, d.tone, d.format_profile, d.notice_id,

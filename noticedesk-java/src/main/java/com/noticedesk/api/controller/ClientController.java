@@ -4,6 +4,7 @@ import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.exception.ForbiddenException;
 import com.noticedesk.api.exception.NotFoundException;
 import com.noticedesk.api.service.AuditService;
+import com.noticedesk.api.security.AuthClaims;
 import com.noticedesk.api.security.TenantContextHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -203,13 +204,9 @@ public class ClientController {
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                 Map.of("tid", tenantId), String.class);
 
-        // RBAC: partner or managing_partner only
-        String role = jdbc.queryForObject(
-                "SELECT role FROM users WHERE user_id = :uid",
-                Map.of("uid", userId),
-                String.class);
-
-        if (role == null || (!role.equals("partner") && !role.equals("managing_partner"))) {
+        // RBAC: partner or managing_partner only (the role comes from the verified session, read fresh per request)
+        AuthClaims caller = TenantContextHolder.get();
+        if (caller == null || !caller.isAdmin()) {
             throw new ForbiddenException("Only partners may delete clients");
         }
 

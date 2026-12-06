@@ -50,15 +50,21 @@ class DraftRunStatesTest {
     @Test
     @SuppressWarnings("unchecked")
     void theVersionListLeavesOutRunStatesUnlessAskedFor() {
+        when(jdbc.queryForList(contains("FROM matters"), anyMap())).thenReturn(List.of(Map.of("matter_id", MATTER)));
         when(jdbc.queryForList(contains("FROM drafts d"), anyMap())).thenReturn(List.of());
         controller.listDrafts(MATTER);
         controller.listDrafts(MATTER, true);
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
-        verify(jdbc, times(2)).queryForList(sql.capture(), params.capture());
-        assertTrue(sql.getValue().contains("d.status NOT IN ('generating', 'failed')"));
-        assertEquals(false, params.getAllValues().get(0).get("includeFailed"));
-        assertEquals(true, params.getAllValues().get(1).get("includeFailed"));
+        verify(jdbc, times(4)).queryForList(sql.capture(), params.capture()); // matter check + version list, twice
+        List<Integer> draftQueries = new java.util.ArrayList<>();
+        for (int i = 0; i < sql.getAllValues().size(); i++) {
+            if (sql.getAllValues().get(i).contains("FROM drafts d")) draftQueries.add(i);
+        }
+        assertEquals(2, draftQueries.size());
+        assertTrue(sql.getAllValues().get(draftQueries.get(1)).contains("d.status NOT IN ('generating', 'failed')"));
+        assertEquals(false, params.getAllValues().get(draftQueries.get(0)).get("includeFailed"));
+        assertEquals(true, params.getAllValues().get(draftQueries.get(1)).get("includeFailed"));
     }
 
     @Test

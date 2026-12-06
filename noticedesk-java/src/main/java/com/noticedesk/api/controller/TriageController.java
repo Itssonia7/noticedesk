@@ -137,6 +137,12 @@ public class TriageController {
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                 Map.of("tid", tenantId), String.class);
 
+        // another firm's (or an unknown) notice is a 404, not "not started"
+        if (jdbc.queryForList("SELECT notice_id FROM notices WHERE notice_id = :nid AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("nid", id, "tid", tenantId)).isEmpty()) {
+            throw new NotFoundException("Notice not found: " + id);
+        }
+
         var triageRows = jdbc.queryForList(
                 """
                 SELECT triage_id, notice_id, summary, risk_level, status, created_at, updated_at
