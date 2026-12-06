@@ -68,30 +68,29 @@ public class RegistrationController {
                 """,
                 Map.of("rid", id));
 
-        Map<String, Object> regMap = Map.of(
-                "registration_id", regRow.get("registration_id").toString(),
-                "registration_type", regRow.get("registration_type"),
-                "identifier_value", regRow.get("identifier_value"),
-                "state_code", regRow.get("state_code") != null ? regRow.get("state_code") : "",
-                "state_name", regRow.get("state_name") != null ? regRow.get("state_name") : "",
-                "jurisdiction_office", regRow.get("jurisdiction_office") != null ? regRow.get("jurisdiction_office") : "",
-                "registration_status", regRow.get("registration_status") != null ? regRow.get("registration_status") : "active",
-                "sync_method", "manual",
-                "last_synced_at", null
-        );
+        // LinkedHashMap, not Map.of: Map.of refuses null values and last_synced_at is always null (manual sync)
+        Map<String, Object> regMap = new java.util.LinkedHashMap<>();
+        regMap.put("registration_id", regRow.get("registration_id").toString());
+        regMap.put("registration_type", regRow.get("registration_type"));
+        regMap.put("identifier_value", regRow.get("identifier_value"));
+        regMap.put("state_code", regRow.get("state_code") != null ? regRow.get("state_code") : "");
+        regMap.put("state_name", regRow.get("state_name") != null ? regRow.get("state_name") : "");
+        regMap.put("jurisdiction_office", regRow.get("jurisdiction_office") != null ? regRow.get("jurisdiction_office") : "");
+        regMap.put("registration_status", regRow.get("registration_status") != null ? regRow.get("registration_status") : "active");
+        regMap.put("sync_method", "manual");
+        regMap.put("last_synced_at", null);
 
-        Map<String, Object> clientMap = Map.of(
-                "client_id", regRow.get("client_id").toString(),
-                "legal_name", regRow.get("legal_name"),
-                "pan", regRow.get("pan")
-        );
+        Map<String, Object> clientMap = new java.util.LinkedHashMap<>();
+        clientMap.put("client_id", regRow.get("client_id").toString());
+        clientMap.put("legal_name", regRow.get("legal_name"));
+        clientMap.put("pan", regRow.get("pan"));
 
-        return Map.of(
-                "registration", regMap,
-                "client", clientMap,
-                "notices", noticeRows,
-                "total", noticeRows.size()
-        );
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("registration", regMap);
+        out.put("client", clientMap);
+        out.put("notices", noticeRows);
+        out.put("total", noticeRows.size());
+        return out;
     }
 
     @PatchMapping("/registrations/{id}")

@@ -271,6 +271,14 @@ public class RoutingController {
             throw new AppValidationException("registrationType must be GST or IT");
         }
 
+        // the firm already holds this GSTIN / PAN (unique per firm): 409, not a database error
+        if (!jdbc.queryForList(
+                "SELECT registration_id FROM client_registrations WHERE tenant_id = CAST(:tid AS uuid) AND identifier_value = :identifier",
+                Map.of("tid", tenantId, "identifier", request.identifierValue().toUpperCase())).isEmpty()) {
+            throw new com.noticedesk.api.exception.AppException(
+                    "a registration with this identifier already exists", "registration_exists", 409);
+        }
+
         UUID registrationId = jdbc.queryForObject(
                 """
                 INSERT INTO client_registrations
