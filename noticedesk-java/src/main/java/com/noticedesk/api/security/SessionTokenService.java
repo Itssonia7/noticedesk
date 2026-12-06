@@ -5,6 +5,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
 
@@ -40,6 +41,7 @@ public class SessionTokenService {
     private final AppProperties.Auth auth;
     private final Clock clock;
 
+    @Autowired
     public SessionTokenService(AuthSettings settings) {
         this(settings.signingSecret(), settings.auth(), Clock.systemUTC());
     }
