@@ -137,6 +137,34 @@ class V7DraftRunnerTest {
         assertFalse(word.contains("NOTICEE COMPANY") || word.contains("AAAAA0001A"), word);
     }
 
+    /**
+     * Base step 7: a completed run stores the draft's findings: the pipeline's checks (with the demand lines read from the
+     * notice text), the restored sections for the anonymisation-token check, and the check context for edit re-checks.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theCompletedRunStoresTheFindingsWithTheRestoredTextAndTheCheckContext() {
+        NamedParameterJdbcTemplate jdbc = db();
+        V7DraftRunner r = runner(jdbc, V7DraftRunPrivacyTest.NEW_ISSUE_JSON);
+        com.noticedesk.api.service.findings.DraftFindingsService findings =
+                mock(com.noticedesk.api.service.findings.DraftFindingsService.class);
+        r.setFindingsService(findings);
+        r.run(job());
+
+        ArgumentCaptor<List<com.noticedesk.api.model.matching.DraftCheckResult>> checks = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<List<com.noticedesk.api.service.matching.ReplyAssemblyService.AssembledSection>> sections =
+                ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<Map<String, Object>> ctx = ArgumentCaptor.forClass(Map.class);
+        verify(findings).storeForNewDraft(eq(UUID.fromString(TENANT)), eq(NOTICE), eq(DRAFT), checks.capture(), sections.capture(),
+                ctx.capture());
+        assertTrue(checks.getValue().stream().anyMatch(c -> "CHECK_DEMAND_LINES_ANSWERED".equals(c.checkName())));
+        assertEquals(15, sections.getValue().size());
+        assertTrue(sections.getValue().stream().noneMatch(s -> s.bodyHtml().contains("NOTICEE COMPANY")),
+                "the token check sees the restored text");
+        assertTrue(ctx.getValue().containsKey(com.noticedesk.api.service.V7DraftingPipelineService.CTX_ISSUES));
+        assertFalse(String.valueOf(ctx.getValue()).contains("NOTICEE COMPANY"), "the stored context carries real values only");
+    }
+
     @Test
     void aFailedRunMarksTheRowFailedWithTheReasonAndAnswers422() {
         NamedParameterJdbcTemplate jdbc = db();

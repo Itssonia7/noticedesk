@@ -60,8 +60,12 @@ public class V7DraftRunner {
     private final TransactionTemplate tx;
 
     /** Stores the draft's findings (blocking / warning) and its check context; absent only in narrow unit tests. */
+    private com.noticedesk.api.service.findings.DraftFindingsService findingsService;
+
     @Autowired(required = false)
-    com.noticedesk.api.service.findings.DraftFindingsService findingsService;
+    public void setFindingsService(com.noticedesk.api.service.findings.DraftFindingsService findingsService) {
+        this.findingsService = findingsService;
+    }
 
     @Autowired
     public V7DraftRunner(NamedParameterJdbcTemplate jdbc, V7DraftPipelineService service, DraftCheckService draftCheckService,
