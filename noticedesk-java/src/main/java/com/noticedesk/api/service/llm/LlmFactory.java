@@ -107,18 +107,29 @@ public class LlmFactory {
     }
 
     /**
-     * {@code provider} wrapped in the outgoing-prompt privacy check of the draft run open on this thread
-     * ({@link DraftRunContext#privacy()}); the provider itself outside a guarded run.
+     * {@code provider} wrapped in the outgoing-prompt privacy check of the draft run or privacy scope open on this
+     * thread ({@link DraftRunContext#privacy()}). With none open: on a website request thread a provider that sends
+     * anywhere (not the stub) is handed out refusing every call ({@link PrivacyGuardedLlmProvider#refusingUnscoped}),
+     * so a model call added to a route without anonymisation fails closed; elsewhere (scheduled jobs, offline runners,
+     * tests) the provider itself.
      */
     public static LlmProvider guarded(LlmProvider provider) {
+        if (provider == null || provider instanceof PrivacyGuardedLlmProvider) return provider;
         DraftRunContext run = DraftRunContext.current();
-        if (run == null || run.privacy() == null || provider == null || provider instanceof PrivacyGuardedLlmProvider) {
-            return provider;
+        if (run != null && run.privacy() != null) return new PrivacyGuardedLlmProvider(provider, run.privacy());
+        if (onWebRequest() && !(provider instanceof StubLlmProvider)) {
+            return PrivacyGuardedLlmProvider.refusingUnscoped(provider);
         }
-        return new PrivacyGuardedLlmProvider(provider, run.privacy());
+        return provider;
     }
 
-    private LlmProvider build(String providerName, String model) {
+    /** True on a thread serving a website request (Spring binds the request attributes to it). */
+    static boolean onWebRequest() {
+        return org.springframework.web.context.request.RequestContextHolder.getRequestAttributes() != null;
+    }
+
+    /** Builds the provider client; tests override it with a fake (the guard wrapping above still applies). */
+    protected LlmProvider build(String providerName, String model) {
         String name = providerName != null ? providerName : "stub";
         return switch (name) {
             case "anthropic" -> {

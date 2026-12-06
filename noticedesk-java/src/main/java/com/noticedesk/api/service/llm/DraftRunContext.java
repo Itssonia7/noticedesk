@@ -52,6 +52,16 @@ public final class DraftRunContext implements AutoCloseable {
         return ctx;
     }
 
+    /**
+     * A privacy scope for a model call outside a draft run (triage, document parsing, the legacy one-shot draft): no
+     * draft id and no failure guard, only the {@code privacy} guard every provider {@link LlmFactory} hands out on this
+     * thread enforces. Close it (try-with-resources) when the call ends.
+     */
+    public static DraftRunContext openPrivacyScope(UUID tenantId, PromptPrivacyGuard privacy) {
+        if (privacy == null) throw new IllegalArgumentException("a privacy scope needs a guard");
+        return open(tenantId, null, null, privacy);
+    }
+
     /** The outgoing-prompt privacy guard of this run, or null. */
     public PromptPrivacyGuard privacy() {
         return privacy;
