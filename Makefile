@@ -1,4 +1,4 @@
-.PHONY: db-test db-reset api-test web-test ci-local fmt lint typecheck demo-prep demo-anthropic demo-stub
+.PHONY: db-test db-reset api-test web-test java-test java-run ci-local fmt lint typecheck demo-prep demo-anthropic demo-stub
 
 DATABASE_URL ?= postgres://noticedesk:noticedesk@localhost:5432/noticedesk_test
 # Dev DB (the API connects here). For local Mac dev created via
@@ -24,7 +24,14 @@ api-test:
 web-test:
 	cd apps/web && npm run typecheck && npm run lint && npm run build
 
-ci-local: db-test api-test web-test
+# Java backend (the default backend, port 9090).
+java-test:
+	cd noticedesk-java && mvn -q test
+
+java-run:
+	cd noticedesk-java && mvn spring-boot:run
+
+ci-local: db-test api-test web-test java-test
 
 fmt:
 	cd apps/api && ruff format . || true

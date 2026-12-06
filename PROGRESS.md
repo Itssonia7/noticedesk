@@ -1915,6 +1915,20 @@ model (checks, storage, golden drafts unchanged); a new layout layer (`service/l
   with s.75(4); ASMT hearing s.61 r/w s.75(4); the three profiles and an unknown one render; the user prompt carries regime,
   format, tone and instructions without placeholders; defaults; the dispatcher sends the assembled prompt to the model).
 
+## (b56) Java backend documented as the default; CI and Makefile run the Java tests (06-12-2026)
+
+- `.github/workflows/ci.yml`: new `java` job (Temurin JDK 21, Maven cache, `mvn -q -B test` in `noticedesk-java`); the
+  `api`, `web` and `terraform` jobs are unchanged.
+- `Makefile`: `java-test` (`mvn -q test`) and `java-run` (`mvn spring-boot:run`); `ci-local` now ends with `java-test`.
+  Existing targets unchanged.
+- `README.md`: Java (port 9090) is the default and will be the only backend; Python (port 8000) is legacy, scheduled for
+  removal; Flyway migrations are the source of truth. Warning that the website must not be used with real client notices
+  yet: the draft button runs the one-shot path, not v7, and client details are not hidden on that server path.
+- `apps/web/.env.example`: the same default / legacy note and warning beside `NEXT_PUBLIC_API_BASE_URL`.
+- `packages/db/README.md`: Flyway is the source of truth; mapping of `packages/db` files to Java versions (0023 -> V30;
+  0024 -> V19 CHECK + V30 backfill; 0018 / 0021 / 0022 -> V20 / V21 / V22; 0001-0017 -> V1-V17).
+- No code change; suite unchanged at 773.
+
 ## (c) Verification
 
 - Offline unit suite (`mvn test`): **773 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b55).

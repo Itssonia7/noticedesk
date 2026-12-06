@@ -11,25 +11,31 @@ Litigation-first tax operating system for Indian CA firms. Sprint 1: foundation 
 ```
 /apps
   /web              Next.js 14 App Router frontend
-  /api              FastAPI backend (Python 3.11+) — parallel rewrite, same API contract
-/noticedesk-java     Spring Boot backend (Java 21) — primary backend
+  /api              FastAPI backend (Python 3.11+) — legacy, scheduled for removal
+/noticedesk-java     Spring Boot backend (Java 21) — the default backend
 /packages
-  /db               PostgreSQL migrations and seed data (used with apps/api)
+  /db               PostgreSQL migrations and seed data (legacy, used with apps/api)
   /shared           TypeScript types shared between web and api
   /agents           Python agent prompts and orchestration (placeholder for V2 sprints)
 /infra              Terraform for AWS Mumbai
 /docs               Architecture decision records
 ```
 
-There are **two backend implementations** with the same API contract — pick one:
+The **Java backend (`noticedesk-java`, port `9090`) is the default** and will be the only backend. The Python
+backend (`apps/api`, port `8000`) is legacy and scheduled for removal; it stays in the repository as the reference
+until then.
 
-|            | Python (`apps/api`)            | Java (`noticedesk-java`)                                         |
-| ---------- | -------------------------------- | ------------------------------------------------------------------ |
-| Port       | `8000`                         | `9090`                                                           |
-| Status     | Original, feature-complete       | Rewrite in progress                                                |
-| Migrations | `packages/db/migrations/*.sql` | `noticedesk-java/src/main/resources/db/migration/*.sql` (Flyway) |
+|            | Java (`noticedesk-java`) — default                               | Python (`apps/api`) — legacy     |
+| ---------- | ------------------------------------------------------------------ | -------------------------------- |
+| Port       | `9090`                                                           | `8000`                           |
+| Migrations | `noticedesk-java/src/main/resources/db/migration/*.sql` (Flyway, source of truth) | `packages/db/migrations/*.sql` |
+| Commands   | `make java-test`, `make java-run`                                | `make api-test`                  |
 
 The frontend defaults to the Java backend. To point it at Python instead, see [Running the frontend](#3-frontend-nextjs).
+
+> **Do not use the website with real client notices yet.** The draft button runs the one-shot drafting path, not the
+> v7 pipeline (issue matching, templates, citation checks), and on that server path client details (names, PAN,
+> GSTIN, notice text) are sent to the model without being hidden. Use synthetic notices only.
 
 ## Identity model (non-negotiable)
 

@@ -2,6 +2,16 @@
 
 PostgreSQL 16+ schema and migrations for NoticeDesk.
 
+> **Source of truth from now on: the Java Flyway migrations** in
+> `noticedesk-java/src/main/resources/db/migration/`. The files here serve the legacy Python backend
+> (`apps/api`) only and are kept until it is removed; new schema changes go to Flyway. Java equivalents, by name and
+> purpose: `0001`-`0017` -> `V1`-`V17` (same numbers); `0018_rag_vector_stores` -> `V20`; `0021_api_usage_logs` ->
+> `V21`; `0022_legal_chunks_expiry` -> `V22`; `0023_drafts_notice_link_format` -> `V30` (same columns, CHECK, index
+> and backfills); `0024_inbox_rejected_status` -> `V19` (the same `routing_status` CHECK with `rejected`) plus
+> `V30` (0024's backfill of rows rejected under the old behaviour). Java-only: `V18` (documents soft delete),
+> `V19`'s `routing_error` column, `V23`-`V29` (v7 drafting pipeline). Only `0023` and `0024` were compared line by
+> line with their Java versions; the rest is mapped by file name.
+
 ## Migrations
 
 Migrations are forward-only, numbered, idempotent within their own scope, and
