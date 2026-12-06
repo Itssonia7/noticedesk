@@ -56,8 +56,8 @@ public class MatterDocumentController {
 
         // Verify matter exists
         var matterRows = jdbc.queryForList(
-                "SELECT matter_id FROM matters WHERE matter_id = :mid AND deleted_at IS NULL",
-                Map.of("mid", matter_id));
+                "SELECT matter_id FROM matters WHERE matter_id = :mid AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("mid", matter_id, "tid", tenantId));
         if (matterRows.isEmpty()) {
             throw new NotFoundException("Matter not found: " + matter_id);
         }
@@ -76,20 +76,23 @@ public class MatterDocumentController {
 
         storageFactory.getStorage().store(bytes, key, contentType);
 
+        Map<String, Object> insertParams = new HashMap<>();
+        insertParams.put("tid", tenantId);
+        insertParams.put("mid", matter_id);
+        insertParams.put("fname", filename);
+        insertParams.put("key", key);
+        insertParams.put("size", file.getSize());
+        insertParams.put("mime", contentType);
+        insertParams.put("dtype", dtype);
+        insertParams.put("uid", userId);
         UUID documentId = jdbc.queryForObject(
                 """
-                INSERT INTO documents (tenant_id, matter_id, filename, storage_key, file_size, mime_type, document_type, lifecycle_stage)
-                VALUES (:tid, :mid, :fname, :key, :size, :mime, :dtype, 'received')
+                INSERT INTO documents (tenant_id, matter_id, filename, s3_key, size_bytes, mime_type, document_type,
+                                       lifecycle_stage, uploaded_by_user_id)
+                VALUES (CAST(:tid AS uuid), :mid, :fname, :key, :size, :mime, :dtype, 'received', CAST(:uid AS uuid))
                 RETURNING document_id
                 """,
-                Map.of(
-                        "tid", tenantId,
-                        "mid", matter_id,
-                        "fname", filename,
-                        "key", key,
-                        "size", file.getSize(),
-                        "mime", contentType,
-                        "dtype", dtype),
+                insertParams,
                 UUID.class);
 
         log.info("Matter document uploaded: doc_id={} matter_id={} tenant={}", documentId, matter_id, tenantId);
@@ -129,15 +132,15 @@ public class MatterDocumentController {
 
         // Verify matter exists
         var matterRows = jdbc.queryForList(
-                "SELECT matter_id FROM matters WHERE matter_id = :mid AND deleted_at IS NULL",
-                Map.of("mid", matter_id));
+                "SELECT matter_id FROM matters WHERE matter_id = :mid AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("mid", matter_id, "tid", tenantId));
         if (matterRows.isEmpty()) {
             throw new NotFoundException("Matter not found: " + matter_id);
         }
 
         List<Map<String, Object>> documents = jdbc.queryForList(
                 """
-                SELECT document_id, filename, document_type, mime_type, file_size, lifecycle_stage,
+                SELECT document_id, filename, document_type, mime_type, size_bytes, lifecycle_stage,
                        LEFT(COALESCE(extracted_text,''), 200) AS excerpt, uploaded_at
                 FROM documents WHERE matter_id = :mid ORDER BY uploaded_at ASC
                 """,

@@ -1,0 +1,112 @@
+package com.noticedesk.api.controller;
+
+import com.noticedesk.api.testsupport.MigrationSchema;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Every column a controller's SQL names exists in the schema the Flyway migrations build.
+ *
+ * <p>The suite has no database rig (Flyway is off in tests), so {@code DraftController} could select
+ * and insert {@code drafts.internal_note} / {@code drafts.generated_by}, which no migration creates
+ * (V15 adds {@code internal_partner_note} and {@code generated_by_user_id}), and only fail at run time.
+ * This reads the migration files (see {@link MigrationSchema}) and checks the SQL text in the controller
+ * sources against them.
+ */
+class ControllerSqlMatchesMigrationsTest {
+
+    private static final Path MIGRATIONS = Path.of("src/main/resources/db/migration");
+    private static final Path CONTROLLERS = Path.of("src/main/java/com/noticedesk/api/controller");
+
+    private static MigrationSchema schema;
+
+    @BeforeAll
+    static void load() throws Exception {
+        schema = MigrationSchema.load(MIGRATIONS);
+    }
+
+    @Test
+    void schemaReaderSeesTheMigrationColumns() {
+        // Spot checks against the columns Postgres 16 reports after applying V1..V29.
+        assertTrue(schema.hasColumn("drafts", "internal_partner_note"));
+        assertTrue(schema.hasColumn("drafts", "generated_by_user_id"));
+        assertTrue(schema.hasColumn("drafts", "sections"));
+        assertFalse(schema.hasColumn("drafts", "internal_note"));
+        assertFalse(schema.hasColumn("drafts", "generated_by"));
+        assertTrue(schema.hasColumn("documents", "s3_key"));
+        assertTrue(schema.hasColumn("documents", "size_bytes"));
+        assertTrue(schema.hasColumn("documents", "deleted_at"));
+        assertFalse(schema.hasColumn("documents", "storage_key"));
+        assertTrue(schema.hasColumn("documents_inbox", "routing_error"));
+        assertTrue(schema.hasColumn("notices", "source_inbox_id"));
+        assertTrue(schema.hasColumn("citations", "action_taken"));
+        assertFalse(schema.tables().containsKey("draft_citations"));
+        assertEquals(Set.of("tenant_id", "matter_id", "status", "content"),
+                schema.tables().get("drafts").required());
+        assertEquals(Set.of("tenant_id", "matter_id", "filename"),
+                schema.tables().get("documents").required());
+    }
+
+    @Test
+    void checkerCatchesTheOldDraftColumnNames() {
+        List<String> select = schema.check("""
+                SELECT d.draft_id, d.sections, d.internal_note, u.name AS generated_by_name
+                FROM drafts d LEFT JOIN users u ON u.user_id = d.generated_by
+                WHERE d.draft_id = :did
+                """);
+        assertTrue(select.contains("unknown column drafts.internal_note (as d.internal_note)"), select.toString());
+        assertTrue(select.contains("unknown column drafts.generated_by (as d.generated_by)"), select.toString());
+
+        List<String> insert = schema.check("""
+                INSERT INTO drafts (matter_id, tenant_id, version, status, sections, internal_note, generated_by)
+                VALUES (:mid, :tid::uuid, :version, :status, :sections::jsonb, :note, :gen_by::uuid)
+                """);
+        assertTrue(insert.contains("unknown column drafts.internal_note (INSERT)"), insert.toString());
+        assertTrue(insert.contains("unknown column drafts.generated_by (INSERT)"), insert.toString());
+        assertTrue(insert.contains("INSERT into drafts misses NOT NULL column content"), insert.toString());
+
+        List<String> unaliased = schema.check(
+                "SELECT draft_id, internal_note FROM drafts WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)");
+        assertEquals(List.of("unknown column drafts.internal_note"), unaliased);
+
+        assertEquals(List.of("unknown table draft_citations"),
+                schema.check("SELECT citation_id FROM draft_citations WHERE draft_id = :did"));
+    }
+
+    @Test
+    void checkerAcceptsCorrectStatements() {
+        assertEquals(List.of(), schema.check("""
+                SELECT d.draft_id, d.internal_partner_note, u.name AS generated_by_name
+                FROM drafts d LEFT JOIN users u ON u.user_id = d.generated_by_user_id
+                WHERE d.draft_id = :did AND d.tenant_id = CAST(:tid AS uuid)
+                """));
+        assertEquals(List.of(), schema.check(
+                "UPDATE documents_inbox SET ocr_status = 'pending', ocr_error = NULL WHERE inbox_id = :id"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DraftController.java", "DocumentController.java", "MatterDocumentController.java"})
+    void controllerSqlNamesOnlyMigratedColumns(String file) throws Exception {
+        String source = Files.readString(CONTROLLERS.resolve(file));
+        List<String> statements = MigrationSchema.sqlInJavaSource(source);
+        assertFalse(statements.isEmpty(), "no SQL found in " + file);
+
+        List<String> problems = new ArrayList<>();
+        for (String sql : statements) {
+            for (String p : schema.check(sql)) {
+                problems.add(p + "\n    in: " + sql.strip().replaceAll("\\s+", " "));
+            }
+        }
+        assertTrue(problems.isEmpty(), file + ":\n" + String.join("\n", problems));
+    }
+}

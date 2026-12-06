@@ -1812,8 +1812,43 @@ model (checks, storage, golden drafts unchanged); a new layout layer (`service/l
   retries one run / in_progress and completed refused with nothing started / unknown 404 / other tenant 404 untouched /
   missing stored file marks failed). The fake database answers only statements that carry the tenant filter.
 
+## (b52) Java backend: draft and document SQL use the migrated column names; a test reads the migrations (06-12-2026)
+
+- **Found** (checked against the migrations and against Postgres 16 with V1..V29 applied, V20 / V22 skipped for lack of
+  pgvector): `DraftController` read and wrote `drafts.internal_note` / `drafts.generated_by` (the columns are
+  `internal_partner_note` / `generated_by_user_id`, V15), read and copied citations from a `draft_citations` table no
+  migration creates (the table is `citations`), and the section-edit INSERT left out `content` (NOT NULL). JSONB columns
+  came back as driver objects, not JSON. The request records were camelCase while the website sends snake_case, so
+  `partner_instructions`, `include_cross_registration`, `section_num` and `body_html` were dropped (every section edit
+  was a 422). `MatterDocumentController` inserted / listed `documents.storage_key` / `file_size` (the columns are
+  `s3_key` / `size_bytes`) and checked `matters.deleted_at`, which does not exist, so upload and list always failed.
+- **Fix**: `DraftController` list / get / section edit / export use the real columns and return the Python route's JSON
+  (draft: draft_id, matter_id, version, status, tone, model_used, prompt_version, sections, citation_summary,
+  paragraph_to_source_map, internal_partner_note, edits_log, generated_at, generated_by_name, citations[] with the
+  `citations` columns; list: `{drafts, total}`; edit: `{draft_id, version, source_draft_id, changed}`, no new version
+  when nothing changed, section not in the draft 422 as Python). JSONB is selected as text and parsed. Request records
+  take snake_case (camelCase still accepted). Every draft statement also filters `tenant_id`. `MatterDocumentController`
+  upload / list use `s3_key` / `size_bytes` (list JSON key is now `size_bytes`, as the website reads), record
+  `uploaded_by_user_id`, and check the matter by tenant instead of the missing `deleted_at`.
+- **Test rig**: the suite has no database (Flyway is off in tests), so the new test reads the migration files instead:
+  `testsupport/MigrationSchema` builds tables / columns / NOT NULL-without-default columns from `CREATE TABLE` and
+  `ALTER TABLE ... ADD / DROP / RENAME / ALTER COLUMN`, and checks the SQL text in a controller source (alias.column,
+  INSERT column lists and required columns, UPDATE SET targets, plain columns of a one-table statement). Dynamic SQL is
+  skipped, not guessed.
+- Verified once by hand on the local Postgres 16 (synthetic rows, not committed): draft list / get / edit / unchanged
+  edit, document upload / list / metadata / file, inbox upload OCR, retry, second retry refused, other tenant 404.
+- Still not matching the website, not changed here: `GET /v1/matters/{id}/documents` returns a bare list (the website
+  reads `{documents, total}`); `EmailController` inserts `documents_inbox.storage_key` / `filename` / `file_size`;
+  `DocumentOcrWorkflow` (unused) selects the same missing columns; `WorkflowDispatcher.dispatchGenerateDraft` still
+  ignores tone and partner instructions and loads `drafting_v1.md`.
+- Tests: `ControllerSqlMatchesMigrationsTest` (7: the reader sees V15 / V18 / V19 columns and the NOT NULL sets of
+  `drafts` and `documents`; the checker flags `internal_note`, `generated_by`, the missing `content` and
+  `draft_citations`; it accepts correct statements; `DraftController`, `DocumentController` and
+  `MatterDocumentController` SQL names only migrated columns).
+
 ## (c) Verification
 
+- Offline unit suite (`mvn test`): **754 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b52).
 - Offline unit suite (`mvn test`): **747 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b51).
 - Offline unit suite (`mvn test`): **731 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b50).
 - Offline unit suite (`mvn test`): **729 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b49).
