@@ -82,6 +82,9 @@ public class ApiUsageLogService {
      */
     public void reportOutcome(String step, int attempt, boolean usable, String reason) {
         CallOutcome outcome = new CallOutcome(step, attempt, usable, reason);
+        // the draft run on this thread (website draft button) counts the outcome first; it may stop the run
+        DraftRunContext run = DraftRunContext.current();
+        if (run != null && run.guard() != null) run.guard().onOutcome(outcome);
         for (Consumer<CallOutcome> l : outcomeListeners) {
             try {
                 l.accept(outcome);

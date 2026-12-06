@@ -314,6 +314,13 @@ noticedesk:
     indiankanoon-api-token: ${INDIANKANOON_API_TOKEN:}
   drafting:
     pipeline: ${DRAFTING_PIPELINE:rag}
+    # The website's draft button runs the v7 pipeline (anonymised full notice text, per-draft cost cap, stop on
+    # failure). true = the old one-shot draft instead (no anonymisation, text cut at ocr-excerpt-chars); off by default.
+    legacy-one-shot: ${DRAFTING_LEGACY_ONE_SHOT:false}
+    # Hard cap of one draft run in INR, checked before every model / IndianKanoon call; past it the draft is failed.
+    max-cost-inr-per-draft: ${DRAFTING_MAX_COST_INR_PER_DRAFT:25}
+    # Failed or unusable model calls in a row (an attempt and its retry) after which the draft run stops as failed.
+    max-consecutive-failures: ${DRAFTING_MAX_CONSECUTIVE_FAILURES:2}
     ocr-excerpt-chars: ${DRAFTING_OCR_EXCERPT_CHARS:20000}
     max-output-tokens: ${DRAFTING_MAX_OUTPUT_TOKENS:16000}
     supporting-doc-excerpt-chars: ${DRAFTING_SUPPORTING_DOC_EXCERPT_CHARS:5000}

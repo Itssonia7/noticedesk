@@ -40,6 +40,12 @@ public final class NoticeCallBudget {
     private final BigDecimal maxCostInr;
     private final ApiUsageLogService pricing;
 
+    /**
+     * Strict mode (the production draft run, {@link DraftRunGuard#budget}): a refused call stops the run by throwing
+     * {@link CostCapExceededException} instead of letting the pipeline carry on with a placeholder.
+     */
+    private boolean stopOnRefusal;
+
     private int highStakesCalls;
     private BigDecimal spentInr = BigDecimal.ZERO;
     private int budgetRefusals;
@@ -60,6 +66,21 @@ public final class NoticeCallBudget {
                 calls != null && calls > 0 ? calls : Integer.MAX_VALUE,
                 cost != null && cost > 0 ? BigDecimal.valueOf(cost) : null,
                 pricing);
+    }
+
+    /** This budget in strict mode: every refusal throws {@link CostCapExceededException} (see {@link #refuse}). */
+    public NoticeCallBudget stopOnRefusal() {
+        this.stopOnRefusal = true;
+        return this;
+    }
+
+    public boolean stopsOnRefusal() {
+        return stopOnRefusal;
+    }
+
+    /** The cap in INR, or null when there is none. */
+    public BigDecimal maxCostInr() {
+        return maxCostInr;
     }
 
     public static NoticeCallBudget unlimited() {
@@ -173,6 +194,12 @@ public final class NoticeCallBudget {
 
     /** Why a call for {@code agentKey} must not be made, or null when it may. */
     public synchronized String refusalReason(String agentKey) {
+        String reason = baseRefusal(agentKey);
+        if (reason != null && stopOnRefusal) refuse(reason);
+        return reason;
+    }
+
+    private String baseRefusal(String agentKey) {
         if (maxCostInr != null && spentInr.compareTo(maxCostInr) >= 0) {
             return "per-notice cost cap reached (INR " + spentInr.setScale(2, RoundingMode.HALF_UP)
                     + " of " + maxCostInr + ")";
@@ -181,6 +208,17 @@ public final class NoticeCallBudget {
             return "high-stakes call cap reached (" + highStakesCalls + " of " + maxHighStakesCalls + " calls)";
         }
         return null;
+    }
+
+    /**
+     * Strict mode: counts the refusal and throws {@link CostCapExceededException}, so no further call is made and the
+     * draft run ends as failed (a caller that swallows the exception still leaves {@link #budgetRefusals()} above 0).
+     */
+    private void refuse(String reason) {
+        budgetRefusals++;
+        lastRefusal = reason;
+        log.warn("[call-refused] strict budget: run stopped reason=\"{}\"", reason);
+        throw new CostCapExceededException(reason);
     }
 
     /**
@@ -198,7 +236,7 @@ public final class NoticeCallBudget {
      * before every billed attempt, retries included.
      */
     public synchronized String refusalReason(String agentKey, Prompt prompt, int maxTokens) {
-        String reason = refusalReason(agentKey);
+        String reason = baseRefusal(agentKey);
         String model = prompt != null ? prompt.model() : null;
         Estimate est = estimate(pricing, prompt, maxTokens);
         String line = "step=" + agentKey + " model=" + model + " max_tokens=" + maxTokens + " "
@@ -216,6 +254,7 @@ public final class NoticeCallBudget {
             budgetRefusals++;
             lastRefusal = reason;
             log.warn("[call-refused] {} reason=\"{}\"", line, reason);
+            if (stopOnRefusal) throw new CostCapExceededException(reason);
         } else {
             log.info("[call-check] {} allowed", line);
         }
@@ -244,6 +283,7 @@ public final class NoticeCallBudget {
             budgetRefusals++;
             lastRefusal = reason;
             log.warn("[call-refused] {} reason=\"{}\"", line, reason);
+            if (stopOnRefusal) throw new CostCapExceededException(reason);
         } else {
             log.info("[call-check] {} allowed", line);
         }

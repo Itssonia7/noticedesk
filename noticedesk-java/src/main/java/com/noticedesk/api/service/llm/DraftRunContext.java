@@ -14,19 +14,34 @@ public final class DraftRunContext implements AutoCloseable {
 
     private final UUID tenantId;
     private final UUID draftId;
+    private final DraftRunGuard guard;
     private final DraftRunContext previous;
 
-    private DraftRunContext(UUID tenantId, UUID draftId, DraftRunContext previous) {
+    private DraftRunContext(UUID tenantId, UUID draftId, DraftRunGuard guard, DraftRunContext previous) {
         this.tenantId = tenantId;
         this.draftId = draftId;
+        this.guard = guard;
         this.previous = previous;
     }
 
     /** Starts a draft run on this thread; close it (try-with-resources) when the run ends. */
     public static DraftRunContext open(UUID tenantId, UUID draftId) {
-        DraftRunContext ctx = new DraftRunContext(tenantId, draftId, CURRENT.get());
+        return open(tenantId, draftId, null);
+    }
+
+    /**
+     * As {@link #open(UUID, UUID)}; with a {@code guard} every call outcome the agents report on this thread is
+     * counted by it, and it stops the run after too many failed calls in a row.
+     */
+    public static DraftRunContext open(UUID tenantId, UUID draftId, DraftRunGuard guard) {
+        DraftRunContext ctx = new DraftRunContext(tenantId, draftId, guard, CURRENT.get());
         CURRENT.set(ctx);
         return ctx;
+    }
+
+    /** The failure guard of this run, or null. */
+    public DraftRunGuard guard() {
+        return guard;
     }
 
     /** The run in progress on this thread, or null. */

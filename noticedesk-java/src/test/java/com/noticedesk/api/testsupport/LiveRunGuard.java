@@ -2,6 +2,7 @@ package com.noticedesk.api.testsupport;
 
 import com.noticedesk.api.service.llm.ApiUsageLogService;
 import com.noticedesk.api.service.llm.ApiUsageLogService.CallOutcome;
+import com.noticedesk.api.service.llm.DraftRunGuard;
 import com.noticedesk.api.service.llm.LlmFatalException;
 
 import java.io.PrintStream;
@@ -38,12 +39,13 @@ public final class LiveRunGuard {
 
     private final Function<String, String> env;
     private final int maxConsecutiveFailures;
-    private int consecutiveFailures;
-    private final List<String> recentFailures = new ArrayList<>();
+    /** The fail-fast counting is the production draft run's ({@link DraftRunGuard}); only the setting's name differs. */
+    private final DraftRunGuard failures;
 
     public LiveRunGuard(Function<String, String> env) {
         this.env = env;
         this.maxConsecutiveFailures = positiveInt(env.apply("LIVE_MAX_CONSECUTIVE_FAILURES"), DEFAULT_MAX_CONSECUTIVE_FAILURES);
+        this.failures = new DraftRunGuard(null, maxConsecutiveFailures).limitName("LIVE_MAX_CONSECUTIVE_FAILURES");
     }
 
     /** Guard reading the process environment (system properties as a fallback, for -D on the mvn line). */
@@ -174,22 +176,12 @@ public final class LiveRunGuard {
         usage.addOutcomeListener(this::onOutcome);
     }
 
-    public synchronized void onOutcome(CallOutcome o) {
-        if (o.usable()) {
-            consecutiveFailures = 0;
-            recentFailures.clear();
-            return;
-        }
-        consecutiveFailures++;
-        recentFailures.add(o.step() + "#" + o.attempt() + ":" + o.reason());
-        if (consecutiveFailures >= maxConsecutiveFailures) {
-            throw new LlmFatalException(consecutiveFailures + " consecutive failed or unusable model calls "
-                    + recentFailures + " (LIVE_MAX_CONSECUTIVE_FAILURES=" + maxConsecutiveFailures + ")");
-        }
+    public void onOutcome(CallOutcome o) {
+        failures.onOutcome(o);
     }
 
-    public synchronized int consecutiveFailures() {
-        return consecutiveFailures;
+    public int consecutiveFailures() {
+        return failures.consecutiveFailures();
     }
 
     // ---------------------------------------------------------------- helpers

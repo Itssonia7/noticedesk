@@ -379,6 +379,15 @@ public class AppProperties {
     @Data
     public static class Drafting {
         private String pipeline = "rag";
+        /**
+         * The website's draft button runs the v7 pipeline. True brings back the old one-shot draft (one model call, no
+         * anonymisation, notice text cut at {@code ocrExcerptChars}); kept only as an explicit fallback, off by default.
+         */
+        private boolean legacyOneShot = false;
+        /** Hard spend cap of one draft run from the website, INR (model + IndianKanoon calls). */
+        private double maxCostInrPerDraft = 25.0;
+        /** A draft run stops after this many failed or unusable model calls in a row (an attempt and its retry). */
+        private int maxConsecutiveFailures = 2;
         private int ocrExcerptChars = 20000;
         private int maxOutputTokens = 16000;
         private int supportingDocExcerptChars = 5000;
