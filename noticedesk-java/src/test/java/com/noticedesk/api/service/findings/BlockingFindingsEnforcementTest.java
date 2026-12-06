@@ -392,7 +392,9 @@ class BlockingFindingsEnforcementTest {
         bad.put(3, "<p>Received on [[MISSING: date_of_receipt]].</p>");
         UUID d = draft(bad, ctx(List.of(issue(1, 120000.0)), List.of()), List.of());
         UUID fid = openFindingId(d, "CHECK_MARKERS_LIST");
+        assertEquals(true, controller.getFindings(d).get("can_override"));
         as(MEMBER, TENANT_A, "staff");
+        assertEquals(false, controller.getFindings(d).get("can_override"));
         assertThrows(ForbiddenException.class, () -> controller.overrideFinding(d, fid,
                 new DraftController.OverrideRequest("Member trying to accept the finding.")));
         assertEquals("open", store.findings(TENANT_A, d).get(0).get("status"));

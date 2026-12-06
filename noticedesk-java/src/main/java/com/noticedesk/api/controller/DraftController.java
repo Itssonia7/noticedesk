@@ -291,6 +291,9 @@ public class DraftController {
      * A run in progress or a stopped run has no findings.
      */
     private void putFindings(Map<String, Object> draft, UUID tenantId, UUID draftId, Object status) {
+        // whether the caller may override a finding (firm admins only; the override route checks again)
+        com.noticedesk.api.security.AuthClaims caller = TenantContextHolder.get();
+        draft.put("can_override", caller != null && caller.isAdmin());
         if (status != null && RUN_STATES.contains(status.toString())) {
             draft.put("findings", List.of());
             draft.put("open_blocking_count", 0);
