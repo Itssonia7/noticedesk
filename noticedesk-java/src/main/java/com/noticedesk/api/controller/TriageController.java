@@ -66,7 +66,17 @@ public class TriageController {
         triageInput.put("notice_id", id.toString());
         triageInput.put("tenant_id", tenantId);
 
-        Map<String, Object> triageResult = noticeTriageAgent.generateTriage(triageInput);
+        Map<String, Object> triageResult;
+        try {
+            triageResult = noticeTriageAgent.generateTriage(triageInput);
+        } catch (RuntimeException e) {
+            // the triage provider is not configured or failed (e.g. no API key): the partner sees why, not a 500
+            log.warn("triage_unavailable notice_id={} error={}", id, e.getClass().getSimpleName());
+            throw new com.noticedesk.api.exception.AppException(
+                    "Triage could not run: the triage model provider is not configured or did not answer ("
+                            + e.getClass().getSimpleName() + "). Nothing was saved; you can still generate a draft.",
+                    "triage_unavailable", 503);
+        }
 
         // Upsert to notice_triage
         String summary = (String) triageResult.getOrDefault("summary", "");

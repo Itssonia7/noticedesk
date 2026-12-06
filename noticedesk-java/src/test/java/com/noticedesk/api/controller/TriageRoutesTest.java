@@ -137,4 +137,15 @@ class TriageRoutesTest {
         fail("no statement with " + fragment + " in " + updates);
         return -1;
     }
+
+    /** With no triage provider key the agent throws; the route answered 500. */
+    @Test
+    void anUnavailableTriageProviderIs503AndWritesNothing() {
+        when(jdbc.queryForList(contains("FROM notices n"), anyMap())).thenReturn(List.of(new HashMap<>(Map.of("notice_id", NOTICE))));
+        when(agent.generateTriage(anyMap())).thenThrow(new IllegalArgumentException("API key must be provided"));
+        var e = assertThrows(com.noticedesk.api.exception.AppException.class, () -> controller.runTriage(NOTICE));
+        assertEquals(503, e.getHttpStatus());
+        assertEquals("triage_unavailable", e.getCode());
+        assertTrue(updates.isEmpty(), updates.toString());
+    }
 }
