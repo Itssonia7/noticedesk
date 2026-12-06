@@ -3,7 +3,12 @@ package com.noticedesk.api.workflow;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.noticedesk.api.config.AppProperties;
+import com.noticedesk.api.exception.AppException;
+import com.noticedesk.api.service.V7DraftPipelineService;
+import com.noticedesk.api.service.llm.DraftRunContext;
 import com.noticedesk.api.service.llm.LlmFactory;
+import com.noticedesk.api.service.llm.PrivacyGuardedLlmProvider;
+import com.noticedesk.api.service.privacy.KnownIdentifiers;
 import com.noticedesk.api.service.llm.LlmProvider;
 import com.noticedesk.api.service.llm.LlmResponse;
 import lombok.RequiredArgsConstructor;
@@ -15,7 +20,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -119,13 +126,23 @@ public class WorkflowDispatcher {
         Map<String, Object> ctx = rows.get(0);
 
         // ---- 2. Call drafting LLM ------------------------------------------
+        // the matter context and the partner's instructions are anonymised as a v7 draft run anonymises the notice;
+        // the call runs in a privacy scope, so the provider refuses a prompt still holding a client identifier
         String systemPrompt = loadSystemPrompt();
-        String userPrompt   = buildUserPrompt(ctx, job);
+        MaskedPrompt masked = maskedUserPrompt(ctx, job, knownIdentifiers(UUID.fromString(noticeId)));
+        log.info("dispatch_generate_draft notice_id={} {}", noticeId, masked.notice().privacyLine());
 
-        LlmProvider llm = llmFactory.getLlmForAgent("drafting");
-        LlmResponse resp = llm.generateText(
-                systemPrompt, userPrompt,
-                properties.getDrafting().getMaxOutputTokens(), 0.0);
+        LlmResponse resp;
+        try (DraftRunContext ignored = DraftRunContext.openPrivacyScope(uuidOrNull(tenantId), masked.notice().privacy())) {
+            LlmProvider llm = llmFactory.getLlmForAgent("drafting");
+            resp = llm.generateText(
+                    systemPrompt, masked.userPrompt(),
+                    properties.getDrafting().getMaxOutputTokens(), 0.0);
+        } catch (PrivacyGuardedLlmProvider.PromptPrivacyException e) {
+            log.warn("draft_privacy_refused notice_id={}", noticeId);
+            throw new AppException("The draft was stopped by the privacy check before any model call: " + e.getMessage()
+                    + ". Nothing was sent or saved.", "draft_privacy_refused", 503);
+        }
 
         // ---- 3. Parse sections ---------------------------------------------
         List<Map<String, Object>> sections;
@@ -149,6 +166,14 @@ public class WorkflowDispatcher {
             log.warn("draft_parse_failed notice_id={} error={} — storing raw response", noticeId, e.getMessage());
             sections     = List.of(Map.of("num", 1, "title", "Draft", "body_html", resp.content()));
             internalNote = "";
+        }
+
+        // ---- 3b. Put the real values back; nothing with a placeholder is stored
+        sections = restoreSections(sections, masked.notice());
+        internalNote = masked.notice().restore(internalNote);
+        if (carriesPlaceholder(sections, internalNote, masked.notice())) {
+            throw new AppException("The real client details could not be put back into the draft; the draft was not saved. "
+                    + "Retry the draft.", "draft_restore_failed", 503);
         }
 
         // ---- 4. Persist draft ----------------------------------------------
@@ -223,11 +248,18 @@ public class WorkflowDispatcher {
      * headings as the Python drafting prompt v4.
      */
     static String buildUserPrompt(Map<String, Object> ctx, Map<String, Object> job) {
+        return buildUserPrompt(String.valueOf(ctx), job.get("partner_instructions"), ctx, job);
+    }
+
+    /**
+     * As {@link #buildUserPrompt(Map, Map)} with the matter context already rendered ({@code contextText}) and the
+     * partner's instructions given apart, so both can be sent anonymised; the rest of the prompt is unchanged.
+     */
+    static String buildUserPrompt(String contextText, Object instructions, Map<String, Object> ctx, Map<String, Object> job) {
         String law = ctx.get("law") != null ? ctx.get("law").toString() : null;
         String documentType = ctx.get("document_type") != null ? ctx.get("document_type").toString() : null;
-        Object instructions = job.get("partner_instructions");
         Object tone = job.get("tone");
-        return "Matter context:\n" + ctx
+        return "Matter context:\n" + contextText
                 + "\n\nREGIME GUIDANCE (authorities + hearing provision for THIS notice's law)\n\n"
                 + RegimeGuidance.renderRegimeGuidance(law, documentType)
                 + "\n\nREPLY FORMAT\n\n"
@@ -237,6 +269,70 @@ public class WorkflowDispatcher {
                 + "Free-text instructions: "
                 + (instructions != null && !instructions.toString().isBlank() ? instructions : "(none)")
                 + "\n\nGenerate the reply now.";
+    }
+
+    /** The user prompt as sent (matter context and partner instructions anonymised) and the mapping back. */
+    record MaskedPrompt(String userPrompt, V7DraftPipelineService.PreparedNotice notice) {}
+
+    /** Separates the partner's instructions from the matter context while both are anonymised in one pass. */
+    static final String INSTRUCTIONS_MARKER = "\n\n[partner instructions follow]\n";
+
+    static MaskedPrompt maskedUserPrompt(Map<String, Object> ctx, Map<String, Object> job, KnownIdentifiers known) {
+        Object instructions = job.get("partner_instructions");
+        String instr = instructions != null ? instructions.toString() : "";
+        V7DraftPipelineService.PreparedNotice n = V7DraftPipelineService.prepare(String.valueOf(ctx) + INSTRUCTIONS_MARKER + instr, known);
+        String text = n.text();
+        int at = text.lastIndexOf(INSTRUCTIONS_MARKER);
+        String context = at >= 0 ? text.substring(0, at) : text;
+        String maskedInstr = at >= 0 ? text.substring(at + INSTRUCTIONS_MARKER.length()) : "";
+        Object sentInstr = instructions == null ? null : maskedInstr;
+        return new MaskedPrompt(buildUserPrompt(context, sentInstr, ctx, job), n);
+    }
+
+    /** The client's identifiers from the firm's records (see {@link V7DraftRunner#knownIdentifiers}). */
+    KnownIdentifiers knownIdentifiers(UUID noticeId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                """
+                SELECT c.legal_name, c.trade_name, c.pan, c.email, c.phone, r.identifier_value
+                FROM clients c
+                JOIN matters m ON m.client_id = c.client_id
+                JOIN notices n ON n.matter_id = m.matter_id
+                JOIN client_registrations r ON r.registration_id = m.registration_id
+                WHERE n.notice_id = :nid
+                LIMIT 1
+                """, Map.of("nid", noticeId));
+        return rows == null || rows.isEmpty() ? new KnownIdentifiers() : V7DraftRunner.knownIdentifiers(rows.get(0));
+    }
+
+    /** Each section with its title and body restored to the real values. */
+    static List<Map<String, Object>> restoreSections(List<Map<String, Object>> sections, V7DraftPipelineService.PreparedNotice n) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> s : sections) {
+            Map<String, Object> m = new LinkedHashMap<>(s);
+            for (Map.Entry<String, Object> e : m.entrySet()) {
+                if (e.getValue() instanceof String t) e.setValue(n.restore(t));
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
+    static boolean carriesPlaceholder(List<Map<String, Object>> sections, String note, V7DraftPipelineService.PreparedNotice n) {
+        if (V7DraftPipelineService.carriesPlaceholder(note, n.map())) return true;
+        for (Map<String, Object> s : sections) {
+            for (Object v : s.values()) {
+                if (v instanceof String t && V7DraftPipelineService.carriesPlaceholder(t, n.map())) return true;
+            }
+        }
+        return false;
+    }
+
+    private static UUID uuidOrNull(String s) {
+        try {
+            return s != null ? UUID.fromString(s) : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static String extractFenced(String s) {
