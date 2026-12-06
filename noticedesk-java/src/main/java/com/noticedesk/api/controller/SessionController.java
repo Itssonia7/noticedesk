@@ -31,7 +31,7 @@ public class SessionController {
                 Map.of("tid", tenantId), String.class);
 
         var rows = jdbc.queryForList(
-                "SELECT user_id, name, email, role, created_at FROM users WHERE user_id = :uid",
+                "SELECT user_id, name, email::text AS email, role, created_at FROM users WHERE user_id = CAST(:uid AS uuid)",
                 Map.of("uid", userId));
 
         if (rows.isEmpty()) {

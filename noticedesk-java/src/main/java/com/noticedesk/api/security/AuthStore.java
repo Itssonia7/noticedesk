@@ -164,7 +164,7 @@ public class AuthStore {
         return tx.execute(status -> {
             setTenant(tenantId);
             return jdbc.queryForList(
-                    "SELECT u.user_id, u.name, u.email, u.role, u.last_login, u.created_at, "
+                    "SELECT u.user_id, u.name, u.email::text AS email, u.role, u.last_login, u.created_at, "
                             + "(c.user_id IS NOT NULL) AS can_sign_in, (c.disabled_at IS NOT NULL) AS disabled "
                             + "FROM users u LEFT JOIN user_credentials c "
                             + "ON c.user_id = u.user_id AND c.tenant_id = u.tenant_id "
