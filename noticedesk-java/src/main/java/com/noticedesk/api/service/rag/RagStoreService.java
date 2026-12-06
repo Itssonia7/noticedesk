@@ -4,6 +4,11 @@ import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.model.rag.*;
 import com.noticedesk.api.service.embedding.EmbeddingProvider;
 import com.noticedesk.api.service.embedding.EmbeddingService;
+import com.noticedesk.api.service.llm.PrivacyGuardedLlmProvider;
+import com.noticedesk.api.service.privacy.AnonymisationMap;
+import com.noticedesk.api.service.privacy.KnownIdentifiers;
+import com.noticedesk.api.service.privacy.NoticeAnonymiser;
+import com.noticedesk.api.service.privacy.PromptPrivacyGuard;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -47,6 +52,27 @@ public class RagStoreService {
             "5. Judicial Precedents: Cite Calcutta HC Suncraft Energy (2023) and Madras HC D.Y. Beathel (2021) " +
             "confirming department must first proceed against defaulting supplier before reversing buyer ITC.";
 
+    /**
+     * The chunks as the embedding model may see them: the whole document is anonymised once by the drafting
+     * anonymiser, then every chunk is anonymised with the values that pass found (and its own layout pass), and checked
+     * by the {@link PromptPrivacyGuard} of those values. A chunk still holding one is refused
+     * ({@link PrivacyGuardedLlmProvider.PromptPrivacyException}): nothing is embedded.
+     */
+    static List<String> maskedForEmbedding(String content, List<String> chunks) {
+        AnonymisationMap map = NoticeAnonymiser.anonymise(content).map();
+        KnownIdentifiers found = new KnownIdentifiers();
+        for (AnonymisationMap.Entry e : map.entries()) found.add(e.kind(), e.value());
+        PromptPrivacyGuard guard = PromptPrivacyGuard.of(map, found);
+        List<String> out = new ArrayList<>(chunks.size());
+        for (String chunk : chunks) {
+            String masked = found.anonymise(chunk).text();
+            String kind = guard.violation(masked);
+            if (kind != null) throw new PrivacyGuardedLlmProvider.PromptPrivacyException(kind);
+            out.add(masked);
+        }
+        return out;
+    }
+
     public List<EvidenceChunk> indexEvidenceDocument(
             UUID tenantId,
             UUID matterId,
@@ -60,7 +86,8 @@ public class RagStoreService {
         }
 
         List<String> chunks = embeddingService.chunkText(content, 500, 50);
-        List<List<Double>> vectors = embeddingProvider.embedDocuments(chunks);
+        // the embedding model sees each chunk anonymised; the stored chunk text keeps the real values
+        List<List<Double>> vectors = embeddingProvider.embedDocuments(maskedForEmbedding(content, chunks));
         List<EvidenceChunk> created = new ArrayList<>();
 
         for (int i = 0; i < chunks.size(); i++) {
