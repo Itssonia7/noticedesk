@@ -198,7 +198,7 @@ public class V7DraftRunner {
     }
 
     /** The client's identifiers from the firm's records: anonymised wherever they appear, never sent to a model. */
-    static KnownIdentifiers knownIdentifiers(Map<String, Object> row) {
+    public static KnownIdentifiers knownIdentifiers(Map<String, Object> row) {
         KnownIdentifiers k = new KnownIdentifiers()
                 .add(AnonymisationMap.KIND_TAXPAYER_NAME, multiWord(str(row.get("legal_name"))))
                 .add(AnonymisationMap.KIND_TAXPAYER_NAME, multiWord(str(row.get("trade_name"))))

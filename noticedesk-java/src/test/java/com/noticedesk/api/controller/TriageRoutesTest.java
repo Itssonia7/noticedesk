@@ -63,7 +63,7 @@ class TriageRoutesTest {
     @Test
     void runTriageWritesTheV16ColumnsAndAnswersTheWebsitePayload() {
         when(jdbc.queryForList(contains("FROM notices n"), anyMap())).thenReturn(List.of(new HashMap<>(Map.of("notice_id", NOTICE))));
-        when(agent.generateTriage(anyMap())).thenReturn(Map.of("summary", "Synthetic summary", "risk_level", "high",
+        when(agent.generateTriage(anyMap(), any())).thenReturn(Map.of("summary", "Synthetic summary", "risk_level", "high",
                 "checklist", List.of(Map.of("name", "GSTR-2A for FY 2021-22", "description", "to reconcile ITC", "required", true))));
         Map<String, Object> triageRow = new HashMap<>();
         triageRow.put("summary", "Synthetic summary");
@@ -142,10 +142,54 @@ class TriageRoutesTest {
     @Test
     void anUnavailableTriageProviderIs503AndWritesNothing() {
         when(jdbc.queryForList(contains("FROM notices n"), anyMap())).thenReturn(List.of(new HashMap<>(Map.of("notice_id", NOTICE))));
-        when(agent.generateTriage(anyMap())).thenThrow(new IllegalArgumentException("API key must be provided"));
+        when(agent.generateTriage(anyMap(), any())).thenThrow(new IllegalArgumentException("API key must be provided"));
         var e = assertThrows(com.noticedesk.api.exception.AppException.class, () -> controller.runTriage(NOTICE));
         assertEquals(503, e.getHttpStatus());
         assertEquals("triage_unavailable", e.getCode());
         assertTrue(updates.isEmpty(), updates.toString());
+    }
+
+    /** The privacy check refused the triage call: a clear 503, nothing sent, nothing written. */
+    @Test
+    void aPrivacyRefusalIs503WithTheReasonAndWritesNothing() {
+        when(jdbc.queryForList(contains("FROM notices n"), anyMap())).thenReturn(List.of(new HashMap<>(Map.of("notice_id", NOTICE))));
+        when(agent.generateTriage(anyMap(), any())).thenThrow(new com.noticedesk.api.service.llm.PrivacyGuardedLlmProvider
+                .PromptPrivacyException("pan"));
+        var e = assertThrows(com.noticedesk.api.exception.AppException.class, () -> controller.runTriage(NOTICE));
+        assertEquals(503, e.getHttpStatus());
+        assertEquals("triage_privacy_refused", e.getCode());
+        assertTrue(e.getMessage().contains("privacy check") && e.getMessage().contains("(pan)"), e.getMessage());
+        assertTrue(updates.isEmpty(), updates.toString());
+    }
+
+    /** The real values could not be put back: nothing written. */
+    @Test
+    void aPlaceholderLeftInTheResultIs503AndWritesNothing() {
+        when(jdbc.queryForList(contains("FROM notices n"), anyMap())).thenReturn(List.of(new HashMap<>(Map.of("notice_id", NOTICE))));
+        when(agent.generateTriage(anyMap(), any())).thenThrow(new NoticeTriageAgent.TriageRestoreException("not restored."));
+        var e = assertThrows(com.noticedesk.api.exception.AppException.class, () -> controller.runTriage(NOTICE));
+        assertEquals("triage_restore_failed", e.getCode());
+        assertTrue(updates.isEmpty(), updates.toString());
+    }
+
+    /** The firm's record of the client is loaded and passed to the agent for masking. */
+    @Test
+    void theClientsRecordIsPassedForMasking() {
+        when(jdbc.queryForList(contains("FROM notices n"), anyMap())).thenReturn(List.of(new HashMap<>(Map.of("notice_id", NOTICE))));
+        Map<String, Object> client = new HashMap<>();
+        client.put("legal_name", "Zeta Alloys Private Limited");
+        client.put("trade_name", "Zeta Metal Works");
+        client.put("pan", "ZZZZZ9999Z");
+        client.put("identifier_value", "27ZZZZZ9999Z1Z9");
+        when(jdbc.queryForList(contains("FROM clients c"), anyMap())).thenReturn(List.of(client));
+        var captured = new java.util.concurrent.atomic.AtomicReference<com.noticedesk.api.service.privacy.KnownIdentifiers>();
+        when(agent.generateTriage(anyMap(), any())).thenAnswer(inv -> {
+            captured.set(inv.getArgument(1));
+            throw new IllegalStateException("stop here");
+        });
+        assertThrows(com.noticedesk.api.exception.AppException.class, () -> controller.runTriage(NOTICE));
+        List<String> values = captured.get().values().stream().map(k -> k.kind() + ":" + k.value()).toList();
+        assertTrue(values.contains("taxpayer_name:Zeta Metal Works") && values.contains("pan:ZZZZZ9999Z")
+                && values.contains("gstin:27ZZZZZ9999Z1Z9"), values.toString());
     }
 }

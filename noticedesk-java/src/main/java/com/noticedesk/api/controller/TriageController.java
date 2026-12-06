@@ -5,6 +5,9 @@ import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.exception.AppValidationException;
 import com.noticedesk.api.exception.NotFoundException;
 import com.noticedesk.api.service.AuditService;
+import com.noticedesk.api.service.llm.PrivacyGuardedLlmProvider;
+import com.noticedesk.api.service.privacy.KnownIdentifiers;
+import com.noticedesk.api.workflow.V7DraftRunner;
 import com.noticedesk.api.security.TenantContextHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -68,7 +71,17 @@ public class TriageController {
 
         Map<String, Object> triageResult;
         try {
-            triageResult = noticeTriageAgent.generateTriage(triageInput);
+            triageResult = noticeTriageAgent.generateTriage(triageInput, knownIdentifiers(id));
+        } catch (PrivacyGuardedLlmProvider.PromptPrivacyException e) {
+            log.warn("triage_privacy_refused notice_id={}", id);
+            throw new com.noticedesk.api.exception.AppException(
+                    "Triage was stopped by the privacy check before any model call: " + e.getMessage()
+                            + ". Nothing was sent or saved; you can still generate a draft.",
+                    "triage_privacy_refused", 503);
+        } catch (NoticeTriageAgent.TriageRestoreException e) {
+            log.warn("triage_restore_failed notice_id={}", id);
+            throw new com.noticedesk.api.exception.AppException(e.getMessage()
+                    + " Retry the triage; you can still generate a draft.", "triage_restore_failed", 503);
         } catch (RuntimeException e) {
             // the triage provider is not configured or failed (e.g. no API key): the partner sees why, not a 500
             log.warn("triage_unavailable notice_id={} error={}", id, e.getClass().getSimpleName());
@@ -152,6 +165,23 @@ public class TriageController {
         }
 
         return triagePayload(id);
+    }
+
+    /**
+     * The client's identifiers from the firm's records (legal / trade name, PAN, e-mail, phone, the registration
+     * identifier): masked wherever they appear in what triage sends, and never allowed in an outgoing prompt.
+     */
+    KnownIdentifiers knownIdentifiers(UUID noticeId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                """
+                SELECT c.legal_name, c.trade_name, c.pan, c.email, c.phone, r.identifier_value
+                FROM clients c
+                JOIN notices n ON n.client_id = c.client_id
+                LEFT JOIN client_registrations r ON r.registration_id = n.registration_id
+                WHERE n.notice_id = :nid
+                """,
+                Map.of("nid", noticeId));
+        return rows.isEmpty() ? new KnownIdentifiers() : V7DraftRunner.knownIdentifiers(rows.get(0));
     }
 
     /** Version label stored with a triage row (notice_triage.prompt_version is NOT NULL). */

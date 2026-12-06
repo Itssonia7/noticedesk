@@ -2,9 +2,14 @@ package com.noticedesk.api.agent;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.noticedesk.api.service.V7DraftPipelineService;
+import com.noticedesk.api.service.llm.DraftRunContext;
 import com.noticedesk.api.service.llm.LlmFactory;
 import com.noticedesk.api.service.llm.LlmProvider;
 import com.noticedesk.api.service.llm.LlmResponse;
+import com.noticedesk.api.service.privacy.AnonymisationMap;
+import com.noticedesk.api.service.privacy.KnownIdentifiers;
+import com.noticedesk.api.service.privacy.NoticeAnonymiser;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
@@ -15,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Triage agent: reads a parsed notice and produces a partner-facing summary
@@ -37,25 +43,108 @@ public class NoticeTriageAgent {
     private final ObjectMapper objectMapper;
 
     /**
-     * Run triage for a notice.
+     * Triage could not be stored: a placeholder of the anonymisation was left in the result after the real values
+     * were put back. The message names no value.
+     */
+    public static class TriageRestoreException extends RuntimeException {
+        public TriageRestoreException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Run triage for a notice; the client identifiers masked are those of {@code noticeData} itself (legal name, PAN,
+     * registration identifier). Prefer {@link #generateTriage(Map, KnownIdentifiers)} with the firm's full record.
+     */
+    public Map<String, Object> generateTriage(Map<String, Object> noticeData) {
+        return generateTriage(noticeData, new KnownIdentifiers());
+    }
+
+    /**
+     * Run triage for a notice. What is sent is anonymised exactly as a draft run anonymises the notice
+     * ({@link V7DraftPipelineService#prepare}: the layout pass of {@link NoticeAnonymiser}, then every value of
+     * {@code known} and of the notice row's own client fields); the call runs in a privacy scope, so the provider
+     * refuses it if a real identifier is still in the prompt
+     * ({@link com.noticedesk.api.service.llm.PrivacyGuardedLlmProvider.PromptPrivacyException}, nothing sent). The
+     * result has the real values back in every text.
      *
      * @param noticeData flat map from the notice/matter/client JOIN (as loaded
      *                   by {@code TriageController})
+     * @param known      the client's identifiers from the firm's records (trade name, e-mail, ...)
      * @return map with {@code summary} (String), {@code risk_level} (String),
      *         {@code checklist} (List&lt;Map&gt;) — each item has
      *         {@code name}, {@code description}, {@code required}
+     * @throws TriageRestoreException when a placeholder is left in the result after restoring
      */
-    public Map<String, Object> generateTriage(Map<String, Object> noticeData) {
+    public Map<String, Object> generateTriage(Map<String, Object> noticeData, KnownIdentifiers known) {
         log.info("triage_agent notice_id={}", noticeData.get("notice_id"));
 
         String systemPrompt = loadSystemPrompt();
         String userPrompt   = buildUserPrompt(noticeData);
 
-        // Force the triage step to ALWAYS use Gemini, ignoring the primary provider config.
-        LlmProvider llm = llmFactory.getGeminiProviderForAgent("triage");
-        LlmResponse resp = llm.generateText(systemPrompt, userPrompt, 4000, 0.2);
+        V7DraftPipelineService.PreparedNotice masked = V7DraftPipelineService.prepare(userPrompt, withRowIdentifiers(known, noticeData));
+        log.info("triage_agent notice_id={} {}", noticeData.get("notice_id"), masked.privacyLine());
 
-        return parseAndRemap(resp.content(), noticeData);
+        LlmResponse resp;
+        try (DraftRunContext ignored = DraftRunContext.openPrivacyScope(uuid(noticeData.get("tenant_id")), masked.privacy())) {
+            // Force the triage step to ALWAYS use Gemini, ignoring the primary provider config.
+            LlmProvider llm = llmFactory.getGeminiProviderForAgent("triage");
+            resp = llm.generateText(systemPrompt, masked.text(), 4000, 0.2);
+        }
+
+        return restore(parseAndRemap(resp.content(), noticeData), masked);
+    }
+
+    /** {@code known} plus the client fields of the notice row (legal name, PAN, registration identifier). */
+    static KnownIdentifiers withRowIdentifiers(KnownIdentifiers known, Map<String, Object> noticeData) {
+        KnownIdentifiers k = new KnownIdentifiers();
+        if (known != null) known.values().forEach(v -> k.add(v.kind(), v.value()));
+        k.add(AnonymisationMap.KIND_TAXPAYER_NAME, str(noticeData.get("client_legal_name")));
+        k.add(AnonymisationMap.KIND_PAN, str(noticeData.get("client_pan")));
+        String id = str(noticeData.get("identifier_value"));
+        if (id != null) k.add(id.strip().length() == 15 ? AnonymisationMap.KIND_GSTIN : AnonymisationMap.KIND_REFERENCE, id);
+        return k;
+    }
+
+    /** The triage result with every placeholder replaced by its real value; refused when one is left. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> restore(Map<String, Object> result, V7DraftPipelineService.PreparedNotice masked) {
+        Map<String, Object> out = new HashMap<>(result);
+        String summary = masked.restore((String) result.get("summary"));
+        out.put("summary", summary);
+        List<Map<String, Object>> checklist = new ArrayList<>();
+        for (Map<String, Object> item : (List<Map<String, Object>>) result.getOrDefault("checklist", List.of())) {
+            Map<String, Object> m = new HashMap<>(item);
+            for (String f : List.of("name", "description")) {
+                if (m.get(f) instanceof String t) m.put(f, masked.restore(t));
+            }
+            if (V7DraftPipelineService.carriesPlaceholder(String.valueOf(m.get("name")), masked.map())
+                    || V7DraftPipelineService.carriesPlaceholder(String.valueOf(m.get("description")), masked.map())) {
+                throw new TriageRestoreException("The real client details could not be put back into a checklist item; "
+                        + "the triage was not saved.");
+            }
+            checklist.add(m);
+        }
+        if (V7DraftPipelineService.carriesPlaceholder(summary, masked.map())) {
+            throw new TriageRestoreException("The real client details could not be put back into the triage summary; "
+                    + "the triage was not saved.");
+        }
+        out.put("checklist", checklist);
+        return out;
+    }
+
+    private static String str(Object o) {
+        if (o == null) return null;
+        String s = o.toString().strip();
+        return s.isEmpty() ? null : s;
+    }
+
+    private static UUID uuid(Object o) {
+        try {
+            return o != null ? UUID.fromString(o.toString()) : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     // -----------------------------------------------------------------------
