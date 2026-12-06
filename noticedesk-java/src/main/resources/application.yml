@@ -288,7 +288,9 @@ noticedesk:
     provider-primary: ${OCR_PROVIDER_PRIMARY:stub}
     provider-fallback: ${OCR_PROVIDER_FALLBACK:}
     # OCR_PROVIDER_PRIMARY=gemini: the PDF / image is sent inline to this model (GEMINI_API_KEY). The default model is
-    # the GEMINI_MODEL default, priced under noticedesk.pricing.models.
+    # the GEMINI_MODEL default, priced under noticedesk.pricing.models. PRIVACY: the original document cannot be
+    # anonymised before OCR, so gemini OCR sends the client's identifiers as printed; OCR_PROVIDER_PRIMARY=local keeps
+    # OCR on the server (every website OCR route uses the primary provider; the fallback is never called).
     gemini:
       model: ${OCR_GEMINI_MODEL:${GEMINI_MODEL:gemini-3.6-flash}}
       max-output-tokens: ${OCR_GEMINI_MAX_OUTPUT_TOKENS:65536}
