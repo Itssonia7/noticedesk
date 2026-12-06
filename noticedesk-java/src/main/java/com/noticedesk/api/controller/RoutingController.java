@@ -1,5 +1,8 @@
 package com.noticedesk.api.controller;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.exception.AppValidationException;
 import com.noticedesk.api.exception.ForbiddenException;
@@ -312,17 +315,17 @@ public class RoutingController {
 
     public record CreateClientRequest(
             String pan,
-            String legalName,
-            String tradeName,
-            String entityType,
+            @JsonProperty("legal_name") @JsonAlias("legalName") String legalName,
+            @JsonProperty("trade_name") @JsonAlias("tradeName") String tradeName,
+            @JsonProperty("entity_type") @JsonAlias("entityType") String entityType,
             String industry,
             String email,
             String phone) {}
 
     public record AddRegistrationRequest(
-            String registrationType,
-            String identifierValue,
-            String stateCode,
-            String stateName,
-            String jurisdictionOffice) {}
+            @JsonProperty("registration_type") @JsonAlias("registrationType") String registrationType,
+            @JsonProperty("identifier_value") @JsonAlias("identifierValue") String identifierValue,
+            @JsonProperty("state_code") @JsonAlias("stateCode") String stateCode,
+            @JsonProperty("state_name") @JsonAlias("stateName") String stateName,
+            @JsonProperty("jurisdiction_office") @JsonAlias("jurisdictionOffice") String jurisdictionOffice) {}
 }

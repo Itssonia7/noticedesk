@@ -1,5 +1,8 @@
 package com.noticedesk.api.controller;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.exception.AppValidationException;
 import com.noticedesk.api.exception.NotFoundException;
@@ -529,21 +532,24 @@ public class NoticeController {
     // ---- Request records ----
 
     public record CreateNoticeRequest(
-            UUID clientId,
-            UUID registrationId,
+            @JsonProperty("client_id") @JsonAlias("clientId") UUID clientId,
+            @JsonProperty("registration_id") @JsonAlias("registrationId") UUID registrationId,
             String law,
-            String documentType,
-            LocalDate dueDate,
-            LocalDate issueDate,
-            LocalDate hearingDate,
-            String financialYear,
-            String assessmentYear,
+            @JsonProperty("document_type") @JsonAlias("documentType") String documentType,
+            @JsonProperty("due_date") @JsonAlias("dueDate") LocalDate dueDate,
+            @JsonProperty("issue_date") @JsonAlias("issueDate") LocalDate issueDate,
+            @JsonProperty("hearing_date") @JsonAlias("hearingDate") LocalDate hearingDate,
+            @JsonProperty("financial_year") @JsonAlias("financialYear") String financialYear,
+            @JsonProperty("assessment_year") @JsonAlias("assessmentYear") String assessmentYear,
             String authority,
-            String dinOrRfn,
-            String noticeNumber,
+            @JsonProperty("din_or_rfn") @JsonAlias("dinOrRfn") String dinOrRfn,
+            @JsonProperty("notice_number") @JsonAlias("noticeNumber") String noticeNumber,
             String issue,
-            UUID assignedTo,
-            String ingestChannel) {}
+            @JsonProperty("assigned_to") @JsonAlias("assignedTo") UUID assignedTo,
+            @JsonProperty("ingest_channel") @JsonAlias("ingestChannel") String ingestChannel) {}
 
-    public record LifecycleRequest(String targetStatus, String reason) {}
+    /** The website sends {@code lifecycle_status}; {@code targetStatus} / {@code target_status} are still accepted. */
+    public record LifecycleRequest(
+            @JsonProperty("lifecycle_status") @JsonAlias({"targetStatus", "target_status"}) String targetStatus,
+            String reason) {}
 }
