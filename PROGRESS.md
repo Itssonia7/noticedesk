@@ -1846,8 +1846,26 @@ model (checks, storage, golden drafts unchanged); a new layout layer (`service/l
   `draft_citations`; it accepts correct statements; `DraftController`, `DocumentController` and
   `MatterDocumentController` SQL names only migrated columns).
 
+## (b53) Java Flyway V30: drafts.notice_id and drafts.format_profile (port of packages/db 0023, 0024 backfill) (06-12-2026)
+
+- **V30__drafts_notice_link_format.sql** ports `packages/db/migrations/0023_drafts_notice_link_format.sql` unchanged in
+  effect: `drafts.notice_id` (FK to notices, ON DELETE SET NULL), `drafts.format_profile` with the same CHECK
+  (NULL or `full_submission` / `tabular_reconciliation` / `adjournment`), index `idx_drafts_notice`, the same backfills
+  (notice_id only on matters with exactly one notice; format_profile `full_submission` where NULL). Every step is
+  idempotent (`ADD COLUMN IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS`, `CREATE INDEX IF NOT EXISTS`).
+- **0024 vs V19**: the routing_status CHECK in `0024_inbox_rejected_status.sql` is identical to V19's (both add
+  `rejected`). V19 additionally adds `documents_inbox.routing_error` (Java only). Missing on the Java side was 0024's
+  backfill (rows rejected under the old Python behaviour: `routing_anomaly_details.rejected = true` ->
+  `routing_status = 'rejected'`); it is now in V30. Not changed: the Java reject route writes the reason into
+  `routing_error`, while the website shows `routing_anomaly_details.reason`.
+- Verified on the local Postgres 16: V30 applied twice without error, an unknown format_profile is refused by the
+  CHECK, both backfills set the expected rows.
+- Tests: `MigrationV30Test` (3: the schema reader sees both columns, the file has the idempotent forms, the CHECK
+  values, the index and the 0024 backfill; V30 is the only version 30).
+
 ## (c) Verification
 
+- Offline unit suite (`mvn test`): **757 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b53).
 - Offline unit suite (`mvn test`): **754 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b52).
 - Offline unit suite (`mvn test`): **747 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b51).
 - Offline unit suite (`mvn test`): **731 tests, 0 failures, 0 errors, 2 skipped** on 16-11-2026 after (b50).
