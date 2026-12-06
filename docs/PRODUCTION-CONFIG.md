@@ -14,7 +14,7 @@ vars to set, **(3)** code changes if any, **(4)** how to verify.
 > | LLM stub | `LLM_PROVIDER_PRIMARY=anthropic` + `ANTHROPIC_API_KEY=…` |
 > | OCR stub | `OCR_PROVIDER_PRIMARY=google_doc_ai` + the four GOOGLE_DOC_AI_* vars + `GOOGLE_APPLICATION_CREDENTIALS=/path/to/sa.json` |
 > | Citation stub | `CITATION_PROVIDER=indiankanoon` + `INDIANKANOON_API_TOKEN=…` |
-> | Dev auth | `AUTH_PROVIDER=clerk` + `CLERK_JWKS_URL=…` + `CLERK_ISSUER=…` **plus code change in `_verify_clerk`** |
+> | Sign-in (Java backend) | `ENVIRONMENT=production` + `AUTH_SESSION_SECRET=…` (32+ random bytes) + `ALLOWED_ORIGINS=…` + first admin via `BOOTSTRAP_ADMIN_*` (README "Sign-in") |
 > | Local storage | `STORAGE_BACKEND=s3` + `S3_DOCUMENTS_BUCKET=…` + AWS creds |
 > | Inline workflow | `WORKFLOW_BACKEND=temporal` + Temporal cluster reachable |
 > | Email stub | `EMAIL_INBOUND_WEBHOOK_SECRET=…` + SES configured |
@@ -287,7 +287,11 @@ Demo banner Citations chip flips to `indiankanoon`.
 
 ---
 
-## 4. Auth — Clerk
+## 4. Auth — Clerk (legacy Python backend only)
+
+> The website and the Java backend (`noticedesk-java`) do not use Clerk: they use the Java backend's own email +
+> password sign-in. Its settings (`AUTH_SESSION_SECRET`, `BOOTSTRAP_ADMIN_*`, ...) and how to create the first admin
+> are in the README, section "Sign-in". This section applies only to the legacy Python backend (`apps/api`).
 
 Used by: `app/core/auth.py`, every API request.
 

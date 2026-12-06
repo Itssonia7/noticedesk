@@ -123,7 +123,8 @@ Key `.env` defaults (already stub-mode, no API keys required to run):
   only with `warn:shortlist_ai_skipped`
 - `CATALOGUE_INCLUDE_PROVISIONAL=true` — v7 matching also sees issue cards / reply templates promoted from an approved
   AI issue section (`POST /api/v7/ai-sections/{id}/promote`); set `false` to match against CA-approved content only
-- `AUTH_PROVIDER=dev` — dev header bypass, only works when `ENVIRONMENT=development`
+- `AUTH_PROVIDER=dev` — dev header bypass of the **Python** backend, only works when `ENVIRONMENT=development` (the
+  Java backend and the website use real sign-in, see "Sign-in" below)
 
 Run tests:
 
@@ -195,28 +196,90 @@ By default the frontend proxies to the **Java backend on port 9090** (`NEXT_PUBL
 NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
 ```
 
-### Logging in (dev auth)
+### Sign-in
 
-Go to **http://localhost:3000/login** and enter any tenant/user UUIDs — this drops an httpOnly session cookie that the frontend forwards as `X-Dev-User-Id` / `X-Dev-Tenant-Id` headers on every API call.
+The website signs in against the **Java backend** with an email and password. The backend stores passwords only as
+bcrypt hashes and answers a successful sign-in with a short-lived signed session token in an `HttpOnly`, `Secure`,
+`SameSite=Strict` cookie (`nd_session`); the website forwards that cookie on every API call and the backend checks it
+on every request (signature, expiry, issuer, audience, and that the user is still active and not signed out). The user
+and the firm (tenant) every `/v1` route works on come only from that session. Everything except `GET /v1/health`,
+`GET /actuator/health` and `POST /v1/auth/login|logout` answers **401** without it. There is no self-registration.
 
-If you loaded the demo seed, use the seed's fixed IDs:
+Backend settings (names only; put real values in your environment or secret store, never in the repository — see
+[`noticedesk-java/.env.example`](noticedesk-java/.env.example)):
 
-- **Tenant ID:** `11111111-1111-1111-1111-111111111111`
-- **User ID:** `22222222-2222-2222-2222-222222222222`
+- `AUTH_SESSION_SECRET` — HMAC signing secret for session tokens, at least 32 random bytes
+  (`openssl rand -base64 48`). Outside `ENVIRONMENT=development`/`test`, or under a `prod`/`production` Spring profile,
+  the backend **refuses to start** if it is missing, short or a known placeholder. In development a random secret is
+  used when it is unset (sessions then end on every restart).
+- `AUTH_SESSION_TTL_MINUTES=60` — session lifetime; a session in use is renewed after half of it, up to
+  `AUTH_SESSION_MAX_HOURS=12` after the password was entered.
+- `AUTH_COOKIE_SECURE=true` — set `false` only for local development over plain http in a browser that refuses Secure
+  cookies on `localhost` (refused outside development/test).
+- `AUTH_LOGIN_MAX_FAILURES=5` / `AUTH_LOCKOUT_MINUTES=15` — consecutive wrong passwords before the account is locked,
+  and for how long; `AUTH_LOGIN_MAX_ATTEMPTS_PER_IP=30` — sign-in attempts per client address per lockout window.
+  `AUTH_TRUSTED_PROXIES` — exact IPs of proxies whose `X-Forwarded-For` is believed for that client address.
+- `AUTH_MIN_PASSWORD_LENGTH=12` — minimum length of a new password (at most 72 bytes, the bcrypt limit).
+- `ALLOWED_ORIGINS` — the website's origin(s), e.g. `http://localhost:3000`. State-changing requests must come from
+  one of them and carry `X-Requested-With: NoticeDesk` (the website's proxy adds it); this is the CSRF protection.
+- `AUTH_DEV_HEADERS_ENABLED=false` — development only: trust `X-Dev-User-Id` / `X-Dev-Tenant-Id` (and optional
+  `X-Dev-Role`) headers instead of a session, for curl. The backend refuses to start with it on outside
+  `ENVIRONMENT=development`/`test` or under a production profile. The website never sends these headers.
+
+Roles use the existing `users.role` column: `managing_partner` and `partner` are firm admins (they manage users and may
+delete clients); `manager` and `staff` are members; `client` users cannot sign in to the firm app.
+
+#### Creating the first admin
+
+Set these for one start of the Java backend:
+
+```bash
+BOOTSTRAP_ADMIN_EMAIL=admin@your-firm.example
+BOOTSTRAP_ADMIN_PASSWORD=<a passphrase of 12+ characters>
+BOOTSTRAP_ADMIN_NAME="Your Name"            # optional
+BOOTSTRAP_FIRM_NAME="Your Firm LLP"         # creates a new firm (tenant), or instead:
+# BOOTSTRAP_TENANT_ID=<existing tenant uuid>  # adds the admin to an existing firm (an existing user with that
+#                                             # email in the firm becomes managing_partner and gets the login)
+```
+
+On start the backend creates the firm (if `BOOTSTRAP_FIRM_NAME`), the user with role `managing_partner` and its login.
+If the email can already sign in nothing is changed, so the settings are safe to leave for a restart, but remove
+`BOOTSTRAP_ADMIN_PASSWORD` from the environment once the admin has signed in and changed it
+(`POST /v1/auth/password`). A weak password or an unknown `BOOTSTRAP_TENANT_ID` stops the start with a message.
+
+The admin then creates the firm's other users (each belongs to exactly that firm):
+
+| Call | What it does |
+|---|---|
+| `GET /v1/users` | the firm's users |
+| `POST /v1/users` `{name, email, role, password}` | new user in the admin's firm (`role`: `managing_partner`, `partner`, `manager`, `staff`) |
+| `POST /v1/users/{id}/password` `{password}` | set a new password, unlock, end the user's sessions |
+| `POST /v1/users/{id}/disable` / `enable` | stop / allow sign-in (disabling ends the user's sessions) |
+
+Any user can change their own password with `POST /v1/auth/password` `{current_password, new_password}`.
+`POST /v1/auth/logout` ends every session of the user.
+
+For local development with the demo seed (`seed_demo.sql`), start the backend once with
+`BOOTSTRAP_TENANT_ID=11111111-1111-1111-1111-111111111111`, the seed partner's email and a password of your choice,
+then sign in at **http://localhost:3000/login**.
 
 ---
 
 ## 4. Calling the API directly (curl / Postman)
 
-Every request (except `/v1/health`) needs both dev headers:
+Sign in once and pass the session cookie by hand (it is `Secure`, so a curl cookie jar replays it only over https):
 
 ```bash
-curl http://localhost:8000/v1/notices \
-  -H "x-dev-tenant-id: 11111111-1111-1111-1111-111111111111" \
-  -H "x-dev-user-id: 22222222-2222-2222-2222-222222222222"
+TOKEN=$(curl -s -D - -o /dev/null -X POST http://localhost:9090/v1/auth/login \
+  -H 'Content-Type: application/json' -H 'X-Requested-With: NoticeDesk' \
+  -d '{"email":"admin@your-firm.example","password":"<password>"}' \
+  | sed -n 's/^[Ss]et-[Cc]ookie: nd_session=\([^;]*\).*/\1/p')
+
+curl http://localhost:9090/v1/notices -b "nd_session=$TOKEN"
+# state-changing calls also need: -H 'X-Requested-With: NoticeDesk'
 ```
 
-(Swap port `8000` → `9090` for the Java backend.)
+(The legacy Python backend on port 8000 still uses its own dev headers; see `apps/api`.)
 
 ---
 
