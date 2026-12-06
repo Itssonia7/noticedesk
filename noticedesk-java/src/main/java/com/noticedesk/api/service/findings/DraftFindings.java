@@ -1,0 +1,202 @@
+package com.noticedesk.api.service.findings;
+
+import com.noticedesk.api.agent.CitationVerificationAgent;
+import com.noticedesk.api.model.matching.DraftCheckResult;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Turns failed draft checks ({@link DraftCheckResult}) into findings with a severity ({@link FindingSeverity}), a
+ * plain-English message and the place in the draft they apply to. Checks with several items (unanswered issues,
+ * unanswered demand lines, unverified citations) give one finding per item, so an admin overrides one item at a time.
+ */
+public final class DraftFindings {
+
+    private DraftFindings() {}
+
+    /** The 15 reply sections' titles (as the assembly names them). */
+    static final Map<Integer, String> SECTION_TITLES = Map.ofEntries(
+            Map.entry(1, "Executive Summary"), Map.entry(2, "Notice Understanding"), Map.entry(3, "Factual Background"),
+            Map.entry(4, "Issue-wise Response"), Map.entry(5, "Para-wise Reply"), Map.entry(6, "Legal Submissions"),
+            Map.entry(7, "Procedural Objections"), Map.entry(8, "Cross-Examination Request"),
+            Map.entry(9, "Related Context from Other Registrations"), Map.entry(10, "Documents Enclosed"),
+            Map.entry(11, "Annexure Index"), Map.entry(12, "Prayer"), Map.entry(13, "Internal Partner Note"),
+            Map.entry(14, "Client Summary"), Map.entry(15, "Filing Checklist"));
+
+    /**
+     * Checks the edit re-check runs again on the edited text (deterministic, no model call). A finding of any other check
+     * is carried to the edited version unchanged: it closes only by an admin override.
+     */
+    public static final Set<String> RECHECKED_ON_EDIT = Set.of(
+            "CHECK_ALL_SECTIONS_PRESENT", "CHECK_EVERY_ISSUE_ANSWERED", "CHECK_PARA_MAP_ANSWERED", "CHECK_FIGURE_CONSISTENCY",
+            "CHECK_NO_UNRESOLVED_PLACEHOLDERS", "CHECK_MARKERS_LIST", "CHECK_PROCEEDING_CONSISTENT",
+            "CHECK_DEMAND_LINES_ANSWERED", "CHECK_NO_ANONYMISATION_TOKENS", "CHECK_AI_CITATIONS_VERIFIED",
+            "CHECK_TEMPLATE_CITATIONS_VERIFIED");
+
+    public static String location(Integer sectionNum) {
+        if (sectionNum == null) return null;
+        String title = SECTION_TITLES.get(sectionNum);
+        return String.format(Locale.ROOT, "Section %02d%s", sectionNum, title != null ? " " + title : "");
+    }
+
+    /** The findings of the failed checks (passed checks give none). */
+    public static List<DraftFinding> fromChecks(List<DraftCheckResult> checks) {
+        List<DraftFinding> out = new ArrayList<>();
+        Set<String> keys = new java.util.HashSet<>();
+        for (DraftCheckResult c : checks != null ? checks : List.<DraftCheckResult>of()) {
+            if (c == null || c.passed() || c.checkName() == null) continue;
+            for (DraftFinding f : fromCheck(c)) {
+                if (keys.add(f.key())) out.add(f);
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<DraftFinding> fromCheck(DraftCheckResult c) {
+        String name = c.checkName();
+        String base = FindingSeverity.base(name);
+        String severity = FindingSeverity.of(name);
+        Map<String, Object> d = c.details() != null ? c.details() : Map.of();
+        List<DraftFinding> out = new ArrayList<>();
+        switch (base) {
+            case "CHECK_EVERY_ISSUE_ANSWERED" -> {
+                for (Object n : list(d.get("unanswered_issues"))) {
+                    out.add(f(name + "#" + n, name, severity, "Issue #" + n + " of the notice is not answered: no reply to it in"
+                            + " Section 04 (issue-wise response), 06 (legal submissions) or 07 (procedural objections).", 4,
+                            Map.of("issue_no", n)));
+                }
+            }
+            case "CHECK_DEMAND_LINES_ANSWERED" -> {
+                for (Object o : list(d.get("unanswered"))) {
+                    Map<String, Object> l = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                    String section = l.get("section") != null ? " under " + l.get("section") : "";
+                    out.add(f(name + "#" + l.get("key"), name, severity, "The notice demands " + lower(l.get("kind")) + " of "
+                            + l.get("amount") + section + ", but no answering section of the reply (04 to 07) states this"
+                            + " amount or deals with it. Notice text: \"" + l.get("notice_text") + "\"", 4, l));
+                }
+            }
+            case "CHECK_AI_CITATIONS_VERIFIED" -> {
+                for (Object o : list(d.get("unverified"))) {
+                    String label = String.valueOf(o);
+                    int bracket = label.indexOf(" [");
+                    String caseName = bracket > 0 ? label.substring(0, bracket) : label;
+                    out.add(f(name + "#" + CitationVerificationAgent.citationIdentity(caseName), name, severity,
+                            "Citation " + caseName + " was not verified against IndianKanoon (" + (bracket > 0
+                                    ? label.substring(bracket + 2, label.length() - (label.endsWith("]") ? 1 : 0)) : "status unknown")
+                                    + "). Check it or remove it from the text.", null, Map.of("case", caseName, "label", label)));
+                }
+            }
+            case "CHECK_TEMPLATE_CITATIONS_VERIFIED" -> {
+                for (Object o : list(d.get("unverified"))) {
+                    Map<String, Object> cd = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                    String caseName = String.valueOf(cd.get("case"));
+                    String status = String.valueOf(cd.get("status"));
+                    String why = "NOT_CHECKED".equals(status) ? "it could not be checked" + (cd.get("reason") != null
+                            ? " (" + cd.get("reason") + ")" : "") + ", so it is unverified"
+                            : "NOT_FOUND".equals(status) ? "no judgment with this name was found"
+                            : "it matched only partly (" + status + (cd.get("reason") != null ? ": " + cd.get("reason") : "") + ")";
+                    out.add(f(name + "#" + CitationVerificationAgent.citationIdentity(caseName), name, severity,
+                            "Template citation " + caseName + " is not verified: " + why + ". Check it or remove it from the text.",
+                            null, cd));
+                }
+            }
+            case "CHECK_FIGURE_CONSISTENCY" -> out.add(f(name, name, severity,
+                    "Figures in the reply do not match the notice: " + join(d.get("mismatches")) + ".", 1, d));
+            case "CHECK_NO_UNRESOLVED_PLACEHOLDERS" -> {
+                List<String> parts = new ArrayList<>();
+                addIf(parts, "unfilled template variables {{...}}: ", d.get("unresolved_placeholders"));
+                addIf(parts, "unresolved references: ", d.get("unresolved_refs"));
+                addIf(parts, "the word \"null\" where a value belongs: ", d.get("null_values"));
+                addIf(parts, "stray [[ markers: ", d.get("stray_markers"));
+                addIf(parts, "internal text: ", d.get("internal_text"));
+                out.add(f(name, name, severity, "The client-facing text still contains " + String.join("; ", parts) + ".", null, d));
+            }
+            case "CHECK_MARKERS_LIST" -> {
+                List<String> parts = new ArrayList<>();
+                addIf(parts, "missing information [[MISSING: ...]]: ", d.get("missing_markers"));
+                addIf(parts, "facts to confirm with the client [[CONFIRM: ...]]: ", d.get("confirm_markers"));
+                addIf(parts, "parts not yet written [[PENDING_AI: ...]]: ", d.get("pending_ai_markers"));
+                out.add(f(name, name, severity, "The draft still has open markers to fill in: " + String.join("; ", parts) + ".", null, d));
+            }
+            case "CHECK_NO_ANONYMISATION_TOKENS" -> out.add(f(name, name, severity,
+                    "The final text still contains anonymisation placeholders instead of the real details: "
+                            + join(d.get("tokens")) + ".", null, d));
+            case "CHECK_PROCEEDING_CONSISTENT" -> out.add(f(name, name, severity,
+                    "The reply does not match the notice's proceeding (" + d.get("notice_section") + "): " + join(d.get("problems")) + ".",
+                    12, d));
+            case "CHECK_ALL_SECTIONS_PRESENT" -> out.add(f(name, name, severity,
+                    "The reply is missing section(s) " + join(d.get("missing_sections")) + " of the 15-section format.", null, d));
+            case "FLAG_TEMPLATE_WINDOW_MISMATCH" -> out.add(f(name, name, severity,
+                    "No version of the reply template for card " + d.getOrDefault("card_id", "?") + " covers the issue period "
+                            + d.getOrDefault("period", "?") + "; version " + d.getOrDefault("template_version", "?") + " (in force "
+                            + blankAs(d.get("template_effective_from"), "?") + " to " + blankAs(d.get("template_effective_to"), "open")
+                            + ") was used. The law in force for the period may differ.", 4, d));
+            case "FLAG_PERIOD_NOT_NORMALISED" -> out.add(f(name, name, severity,
+                    "The issue period \"" + d.getOrDefault("period", "") + "\" could not be read, so the latest version "
+                            + d.getOrDefault("template_version", "?") + " of the reply template for card " + d.getOrDefault("card_id", "?")
+                            + " was used without checking it covers the period.", 4, d));
+            case "STAGE_MISMATCH" -> out.add(f(name, name, severity,
+                    "Issue " + name.substring(name.indexOf('#') + 1) + ": the matched card belongs to another stage of proceedings"
+                            + " than the notice (" + d.getOrDefault("detail", d.getOrDefault("flag", "")) + ").", 4, d));
+            case "FLAG_STAGE_TEMPLATE_MISSING" -> out.add(f(name, name, severity,
+                    "No prayer / filing checklist template exists for this notice's stage; Sections 12 and 15 hold a placeholder.",
+                    12, d));
+            default -> out.add(f(name, name, severity, readable(base) + " did not pass" + summary(d) + ".", null, d));
+        }
+        if (out.isEmpty()) {
+            // a failed per-item check whose details list no item: one finding for the whole check
+            out.add(f(name, name, severity, readable(base) + " did not pass" + summary(d) + ".", null, d));
+        }
+        return out;
+    }
+
+    private static DraftFinding f(String key, String check, String severity, String message, Integer section, Map<String, Object> d) {
+        return new DraftFinding(key, FindingSeverity.base(check), severity, message, section, location(section),
+                d != null ? new LinkedHashMap<>(d) : Map.of());
+    }
+
+    private static List<?> list(Object o) {
+        if (o instanceof List<?> l) return l;
+        if (o instanceof java.util.Collection<?> c) return new ArrayList<>(c);
+        return List.of();
+    }
+
+    private static String join(Object o) {
+        List<String> parts = new ArrayList<>();
+        for (Object x : list(o)) parts.add(String.valueOf(x));
+        return parts.isEmpty() ? "(details not recorded)" : String.join("; ", parts);
+    }
+
+    private static void addIf(List<String> parts, String label, Object items) {
+        List<?> l = list(items);
+        if (!l.isEmpty()) parts.add(label + join(l));
+    }
+
+    private static String lower(Object o) {
+        return o == null ? "an amount" : o.toString().toLowerCase(Locale.ROOT);
+    }
+
+    private static Object blankAs(Object o, String alt) {
+        return o == null || o.toString().isBlank() ? alt : o;
+    }
+
+    /** "CHECK_PARA_MAP_ANSWERED" -> "Check: para map answered"; "FLAG_X_Y" -> "Flag: x y". */
+    static String readable(String base) {
+        String s = base.toLowerCase(Locale.ROOT);
+        if (s.startsWith("check_")) return "Check: " + s.substring(6).replace('_', ' ');
+        if (s.startsWith("flag_")) return "Flag: " + s.substring(5).replace('_', ' ');
+        return s.replace('_', ' ');
+    }
+
+    private static String summary(Map<String, Object> d) {
+        Object flag = d.get("flag");
+        if (flag != null) return " (" + flag + ")";
+        return "";
+    }
+}

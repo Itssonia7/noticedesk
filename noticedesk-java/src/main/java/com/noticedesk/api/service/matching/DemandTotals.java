@@ -321,6 +321,126 @@ public final class DemandTotals {
         return best;
     }
 
+    /** One demand line of the notice, read by code: what it is, the amount, the section it names (or null), its text. */
+    public record DemandLine(AmountKind kind, BigDecimal amount, String section, String text) {
+        /** Stable identity of the line within a draft ("interest:30000"). */
+        public String key() {
+            return kind.name().toLowerCase(java.util.Locale.ROOT) + ":" + amount.stripTrailingZeros().toPlainString();
+        }
+    }
+
+    /** "Details of demand" / "Demand" / "Summary of demand" heading of a demand table. */
+    private static final Pattern DEMAND_TABLE_HEADING = Pattern.compile("(?im)^.*\\b(?:details|summary|statement|computation)\\s+of\\s+(?:the\\s+)?demand\\b.*$|^\\s*demand\\s*:?\\s*$");
+    /** A demand table row: a label word then an amount ("Tax Rs 1,20,000", "IGST  1,20,000", "Interest: 30,000"). */
+    private static final Pattern TABLE_ROW = Pattern.compile(
+            "(?i)^\\s*(tax|igst|cgst|sgst|utgst|cess|itc|interest|penalty|late\\s*fees?)\\b[^\\d\\n]{0,40}?(?:Rs\\.?|INR|₹)?\\s*(\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d{1,2})?|\\d{3,}(?:\\.\\d{1,2})?)");
+    private static final Pattern SECTION_IN = Pattern.compile("(?i)\\b(?:under|u/s\\.?)\\s+(?:section\\s+)?(\\d{1,3}[A-Z]?(?:\\s*\\(\\s*\\d+\\s*\\))?)");
+
+    /**
+     * The demand lines of a notice, read by code with no model call: every amount of the lettered demand clauses after
+     * "show cause ... why" (a tax clause gives its first amount, a late fee / interest / penalty clause every amount);
+     * when the notice has no such clauses, the rows of a demand table ("Details of demand: Tax Rs X / Interest Rs Y /
+     * Penalty Rs Z"; a "Total" row is not a line). Empty when neither is found. Used to check, independently of the
+     * issue list the model produced, that the reply answers every demand.
+     */
+    public static List<DemandLine> demandLines(String text) {
+        List<DemandLine> best = new ArrayList<>();
+        if (text == null || text.isBlank()) return best;
+        Matcher a = WHY_ANCHOR.matcher(text);
+        while (a.find()) {
+            String tail = text.substring(a.end(), Math.min(text.length(), a.end() + MAX_CLAUSE_CHARS));
+            Matcher next = NEXT_PARA.matcher(tail);
+            if (next.find()) tail = tail.substring(0, next.start());
+            List<String> clauses = splitClauses(tail);
+            if (clauses.size() < 2) continue;
+            List<DemandLine> found = new ArrayList<>();
+            for (String c : clauses) {
+                Matcher m = AMOUNT.matcher(c);
+                if (!m.find()) continue;
+                AmountKind k = lastLabel(c.substring(0, m.start()));
+                if (k == AmountKind.TAX && !DEMAND_VERB.matcher(c).find()) continue;
+                String snippet = c.replaceAll("\\s+", " ").trim();
+                if (snippet.length() > 160) snippet = snippet.substring(0, 157) + "...";
+                Matcher sec = SECTION_IN.matcher(c);
+                String section = sec.find() ? sec.group(1).replaceAll("\\s+", "") : null;
+                m.reset();
+                while (m.find()) {
+                    BigDecimal v = NoticeHeaderFacts.parseAmount(m.group(1));
+                    if (v == null || v.signum() <= 0) continue;
+                    AmountKind kind = k == AmountKind.TAX ? AmountKind.TAX : lastLabel(c.substring(0, m.start()));
+                    found.add(new DemandLine(kind, v, section, snippet));
+                    if (k == AmountKind.TAX) break;   // a tax clause: its first amount only
+                }
+            }
+            if (found.size() > best.size()) best = found;
+        }
+        if (!best.isEmpty()) return dedupe(best);
+        Matcher h = DEMAND_TABLE_HEADING.matcher(text);
+        if (!h.find()) return best;
+        String[] lines = text.substring(h.end()).split("\\R");
+        int blankRun = 0;
+        for (int i = 0; i < lines.length && i < 40; i++) {
+            String line = lines[i];
+            if (line.isBlank()) {
+                if (++blankRun >= 2 && !best.isEmpty()) break;
+                continue;
+            }
+            blankRun = 0;
+            if (line.trim().toLowerCase(java.util.Locale.ROOT).startsWith("total")) continue;
+            Matcher r = TABLE_ROW.matcher(line);
+            if (!r.find()) {
+                if (!best.isEmpty()) break;   // the table ended
+                continue;
+            }
+            BigDecimal v = NoticeHeaderFacts.parseAmount(r.group(2));
+            if (v == null || v.signum() <= 0) continue;
+            String label = r.group(1).toLowerCase(java.util.Locale.ROOT);
+            AmountKind k = label.startsWith("interest") ? AmountKind.INTEREST
+                    : label.startsWith("penalt") ? AmountKind.PENALTY
+                    : label.startsWith("late") ? AmountKind.LATE_FEE : AmountKind.TAX;
+            Matcher sec = SECTION_IN.matcher(line);
+            best.add(new DemandLine(k, v, sec.find() ? sec.group(1).replaceAll("\\s+", "") : null, line.trim()));
+        }
+        return dedupe(best);
+    }
+
+    private static List<DemandLine> dedupe(List<DemandLine> lines) {
+        Map<String, DemandLine> byKey = new java.util.LinkedHashMap<>();
+        for (DemandLine l : lines) byKey.putIfAbsent(l.key(), l);
+        return new ArrayList<>(byKey.values());
+    }
+
+    /**
+     * True when {@code replyText} (the answering sections of the reply, tags removed) answers the line: it states the
+     * amount (Indian grouping or plain digits), or names the line's section, or, for a late fee / interest / penalty
+     * line, discusses that kind of demand.
+     */
+    public static boolean answers(String replyText, DemandLine line) {
+        if (replyText == null || replyText.isBlank()) return false;
+        if (mentionsAmount(replyText, line.amount())) return true;
+        if (line.section() != null) {
+            String no = line.section().replaceAll("\\s+", "");
+            String num = no.replaceAll("\\(.*$", "");
+            Pattern p = Pattern.compile("(?i)\\b(?:section|sec\\.?|u/s\\.?)\\s*" + Pattern.quote(num) + "(?![0-9A-Z])");
+            if (p.matcher(replyText).find()) return true;
+        }
+        return switch (line.kind()) {
+            case INTEREST -> INTEREST_WORDS.matcher(replyText).find();
+            case PENALTY -> PENALTY_WORDS.matcher(replyText).find();
+            case LATE_FEE -> LATE_FEE_WORDS.matcher(replyText).find();
+            default -> false;
+        };
+    }
+
+    /** True when the text states the amount, in Indian grouping ("1,20,000") or plain digits ("120000"). */
+    public static boolean mentionsAmount(String text, BigDecimal amount) {
+        BigDecimal whole = amount.setScale(0, java.math.RoundingMode.HALF_UP);
+        String plain = whole.toPlainString();
+        String indian = TemplateFillService.formatIndianCurrency(whole).replaceAll("[^0-9,]", "");
+        Pattern p = Pattern.compile("(?<![0-9,])(?:" + Pattern.quote(indian) + "|" + Pattern.quote(plain) + ")(?![0-9])");
+        return p.matcher(text).find();
+    }
+
     /**
      * Each non-tax kind the notice states (late fee, interest, penalty) against the same kind in the issue amounts:
      * a message per kind more than 1% apart. Only compared when the notice states the kind with an amount, at least one

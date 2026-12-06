@@ -398,6 +398,90 @@ public class DraftCheckService {
         );
     }
 
+    /** Check name of {@link #demandCoverageCheck}. */
+    public static final String CHECK_DEMAND_LINES_ANSWERED = "CHECK_DEMAND_LINES_ANSWERED";
+    /** Check name of {@link #anonymisationTokenCheck}. */
+    public static final String CHECK_NO_ANONYMISATION_TOKENS = "CHECK_NO_ANONYMISATION_TOKENS";
+    /** Check name of {@link #templateCitationCheck}. */
+    public static final String CHECK_TEMPLATE_CITATIONS_VERIFIED = "CHECK_TEMPLATE_CITATIONS_VERIFIED";
+    /** The reply sections that answer the notice: issue-wise response, para-wise reply, legal submissions, objections. */
+    public static final List<Integer> ANSWERING_SECTIONS = List.of(4, 5, 6, 7);
+
+    /**
+     * Independent issue coverage (block): the demand lines the notice itself states ({@link DemandTotals#demandLines},
+     * read by code from the demand clauses or the demand table, no model call), each checked against the answering
+     * sections 04-07 ({@link DemandTotals#answers}). A demand line the reply does not answer fails, whatever issues the
+     * matcher listed. Passes when the notice text yields no demand line (nothing to compare; noted in the details).
+     */
+    public DraftCheckResult demandCoverageCheck(List<AssembledSection> sections, String noticeText) {
+        List<DemandTotals.DemandLine> lines = DemandTotals.demandLines(noticeText);
+        StringBuilder answering = new StringBuilder();
+        for (AssembledSection s : sections != null ? sections : List.<AssembledSection>of()) {
+            if (ANSWERING_SECTIONS.contains(s.num()) && s.bodyHtml() != null) {
+                answering.append(s.bodyHtml().replaceAll("<!--.*?-->", " ").replaceAll("<[^>]+>", " ")).append('\n');
+            }
+        }
+        List<Map<String, Object>> unanswered = new ArrayList<>();
+        for (DemandTotals.DemandLine l : lines) {
+            if (DemandTotals.answers(answering.toString(), l)) continue;
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("key", l.key());
+            d.put("kind", l.kind().label());
+            d.put("amount", TemplateFillService.formatIndianCurrency(l.amount()));
+            if (l.section() != null) d.put("section", "Section " + l.section());
+            d.put("notice_text", l.text());
+            unanswered.add(d);
+        }
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("demand_lines", lines.size());
+        details.put("unanswered", unanswered);
+        return new DraftCheckResult(CHECK_DEMAND_LINES_ANSWERED, "block", unanswered.isEmpty(), details);
+    }
+
+    /**
+     * Placeholder shapes of the notice anonymiser ({@link com.noticedesk.api.service.privacy.NoticeAnonymiser}): a
+     * restored draft must carry none of them. Name placeholders are matched in capitals only ("the noticee company" in
+     * ordinary prose is not a placeholder).
+     */
+    static final Pattern ANONYMISATION_TOKEN = Pattern.compile(
+            "\\bNOTICEE COMPANY\\b|\\bSUPPLIER \\d+\\b|\\bPERSON \\d+\\b|\\bADDRESS \\d+\\b|\\bperson\\d+@example\\.com\\b"
+            + "|(?<![A-Z0-9])(?:\\d{2}AAAAA0\\d{3}A[0-9A-Z]Z[0-9A-Z]|AAAAA0\\d{3}A|U00000AA0000AAA\\d{6})(?![A-Z0-9])");
+
+    /** Leftover anonymisation tokens in the final text (block), section by section; run on the restored draft. */
+    public DraftCheckResult anonymisationTokenCheck(List<AssembledSection> sections) {
+        List<String> hits = new ArrayList<>();
+        for (AssembledSection s : sections != null ? sections : List.<AssembledSection>of()) {
+            if (s.bodyHtml() == null) continue;
+            String text = s.bodyHtml().replaceAll("<!--.*?-->", " ").replaceAll("<[^>]+>", " ");
+            for (String t : findAll(ANONYMISATION_TOKEN, text, 0)) hits.add("section " + s.num() + ": " + t);
+            if (s.title() != null) for (String t : findAll(ANONYMISATION_TOKEN, s.title(), 0)) hits.add("section " + s.num() + " title: " + t);
+        }
+        return new DraftCheckResult(CHECK_NO_ANONYMISATION_TOKENS, "block", hits.isEmpty(), Map.of("tokens", hits));
+    }
+
+    /**
+     * Citations that came from filled templates (block): every one must be VERIFIED. NOT_CHECKED (no token, the
+     * per-draft IndianKanoon call cap or the cost cap reached, an API error) counts as unverified and fails, and so do
+     * VERIFIED_PARTIAL and NOT_FOUND (a template citation is never removed from CA text by code; the partner fixes it).
+     */
+    public DraftCheckResult templateCitationCheck(List<VerifiedCitation> citations) {
+        Map<String, VerifiedCitation> byCase = new LinkedHashMap<>();
+        for (VerifiedCitation c : citations != null ? citations : List.<VerifiedCitation>of()) {
+            if (c != null && c.caseName() != null) byCase.putIfAbsent(CitationVerificationAgent.citationIdentity(c.caseName()), c);
+        }
+        List<Map<String, Object>> failed = new ArrayList<>();
+        for (VerifiedCitation c : byCase.values()) {
+            if (CitationVerificationAgent.VERIFIED.equals(c.status())) continue;
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("case", c.caseName());
+            d.put("status", c.status());
+            if (c.details() != null) d.put("reason", c.details());
+            failed.add(d);
+        }
+        return new DraftCheckResult(CHECK_TEMPLATE_CITATIONS_VERIFIED, "block", failed.isEmpty(),
+                Map.of("total", byCase.size(), "unverified", failed));
+    }
+
     /**
      * Turns pipeline / assembly / template flags of the form {@code "<severity>:<name>"} (severity block,
      * warn or info) into failed draft checks named {@code FLAG_<NAME>}; other flags are internal only.
