@@ -45,7 +45,7 @@ public class TriageController {
         var noticeRows = jdbc.queryForList(
                 """
                 SELECT n.notice_id, n.law, n.document_type, n.din_or_rfn, n.raw_extracted_json,
-                       n.financial_year, n.assessment_year, COALESCE(n.issues, n.raw_extracted_json->>'issue') AS issue,
+                       n.financial_year, n.assessment_year, COALESCE(n.issues::text, n.raw_extracted_json->>'issue') AS issue,
                        c.legal_name AS client_legal_name, c.pan AS client_pan,
                        r.identifier_value, r.registration_type
                 FROM notices n
@@ -76,55 +76,53 @@ public class TriageController {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> checklist = (List<Map<String, Object>>) triageResult.getOrDefault("checklist", List.of());
 
-        UUID triageId = jdbc.queryForObject(
+        jdbc.update(
                 """
-                INSERT INTO notice_triage (notice_id, tenant_id, summary, risk_level, status)
-                VALUES (:nid, CAST(:tid AS uuid), :summary, :risk, :status)
+                INSERT INTO notice_triage (notice_id, tenant_id, summary, status, prompt_version, generated_at)
+                VALUES (:nid, CAST(:tid AS uuid), :summary, :status, :pv, NOW())
                 ON CONFLICT (notice_id) DO UPDATE
                     SET summary = EXCLUDED.summary,
-                        risk_level = EXCLUDED.risk_level,
                         status = EXCLUDED.status,
-                        updated_at = NOW()
-                RETURNING triage_id
+                        prompt_version = EXCLUDED.prompt_version,
+                        generated_at = NOW()
                 """,
                 Map.of(
                         "nid", id,
                         "tid", tenantId,
                         "summary", summary,
-                        "risk", risk,
-                        "status", status),
-                UUID.class);
+                        "status", status,
+                        "pv", PROMPT_VERSION));
 
         // Replace pending checklist items (keep resolved items)
         jdbc.update(
                 "DELETE FROM notice_document_requirements WHERE notice_id = :nid AND status = 'pending'",
                 Map.of("nid", id));
 
+        int position = 0;
         for (Map<String, Object> item : checklist) {
-            String reqName = (String) item.getOrDefault("name", "");
-            String reqDesc = (String) item.getOrDefault("description", "");
+            String label = String.valueOf(item.getOrDefault("name", ""));
+            String rationale = String.valueOf(item.getOrDefault("description", ""));
             boolean required = Boolean.TRUE.equals(item.get("required"));
 
             jdbc.update(
                     """
-                    INSERT INTO notice_document_requirements (notice_id, tenant_id, name, description, is_required, status)
-                    VALUES (:nid, CAST(:tid AS uuid), :name, :desc, :required, 'pending')
+                    INSERT INTO notice_document_requirements
+                        (notice_id, tenant_id, label, rationale, is_required, status, position)
+                    VALUES (:nid, CAST(:tid AS uuid), :label, :rationale, :required, 'pending', :pos)
                     """,
-                    Map.of("nid", id, "tid", tenantId, "name", reqName, "desc", reqDesc, "required", required));
+                    Map.of("nid", id, "tid", tenantId, "label", label, "rationale", rationale, "required", required,
+                            "pos", position++));
         }
 
         auditService.emit(tenantId, userId, "triage.generated", "notices", id.toString(),
-                null, Map.of("triage_id", triageId.toString(), "risk_level", risk), 1);
+                null, Map.of("risk_level", risk, "checklist_count", checklist.size()), 1);
 
-        log.info("Triage generated: notice_id={} triage_id={} tenant={}", id, triageId, tenantId);
+        log.info("Triage generated: notice_id={} items={} tenant={}", id, checklist.size(), tenantId);
 
-        return Map.of(
-                "triage_id", triageId,
-                "notice_id", id,
-                "status", status,
-                "risk_level", risk,
-                "summary", summary,
-                "checklist_count", checklist.size());
+        // the website reads the same payload as GET /v1/notices/{id}/triage
+        Map<String, Object> out = triagePayload(id);
+        out.put("risk_level", risk);
+        return out;
     }
 
     // ---- GET /v1/notices/{id}/triage ----
@@ -143,32 +141,66 @@ public class TriageController {
             throw new NotFoundException("Notice not found: " + id);
         }
 
+        return triagePayload(id);
+    }
+
+    /** Version label stored with a triage row (notice_triage.prompt_version is NOT NULL). */
+    static final String PROMPT_VERSION = "notice_triage_v1";
+
+    /** The website's TriagePayload: the triage row and its checklist ("not_started" when there is no row). */
+    Map<String, Object> triagePayload(UUID id) {
         var triageRows = jdbc.queryForList(
                 """
-                SELECT triage_id, notice_id, summary, risk_level, status, created_at, updated_at
+                SELECT notice_id, summary, status, prompt_version, model, provider_name, generated_at
                 FROM notice_triage WHERE notice_id = :nid
                 """,
                 Map.of("nid", id));
 
+        Map<String, Object> triage = new java.util.LinkedHashMap<>();
+        triage.put("notice_id", id.toString());
         if (triageRows.isEmpty()) {
-            return Map.of("status", "not_started", "checklist", List.of());
+            triage.put("status", "not_started");
+            triage.put("summary", null);
+            triage.put("generated_at", null);
+            triage.put("prompt_version", null);
+            triage.put("model", null);
+            triage.put("provider_name", null);
+            triage.put("checklist", List.of());
+            return triage;
         }
+        Map<String, Object> row = triageRows.get(0);
+        triage.put("status", row.get("status"));
+        triage.put("summary", row.get("summary"));
+        triage.put("generated_at", row.get("generated_at") != null ? row.get("generated_at").toString() : null);
+        triage.put("prompt_version", row.get("prompt_version"));
+        triage.put("model", row.get("model"));
+        triage.put("provider_name", row.get("provider_name"));
 
-        Map<String, Object> triage = new HashMap<>(triageRows.get(0));
-
-        List<Map<String, Object>> checklist = jdbc.queryForList(
+        List<Map<String, Object>> checklist = new java.util.ArrayList<>();
+        for (Map<String, Object> r : jdbc.queryForList(
                 """
-                SELECT r.requirement_id, r.name, r.description, r.is_required, r.status, r.not_applicable_reason,
-                       d.document_id, d.filename AS document_filename, d.mime_type AS document_mime_type
+                SELECT r.requirement_id, r.label, r.rationale, r.doc_type, r.is_required, r.status, r.position,
+                       r.marked_na_reason, r.document_id, d.filename AS document_filename
                 FROM notice_document_requirements r
                 LEFT JOIN documents d ON d.document_id = r.document_id
                 WHERE r.notice_id = :nid
-                ORDER BY r.is_required DESC, r.name ASC
+                ORDER BY r.position ASC, r.label ASC
                 """,
-                Map.of("nid", id));
-
+                Map.of("nid", id))) {
+            Map<String, Object> item = new java.util.LinkedHashMap<>();
+            item.put("requirement_id", String.valueOf(r.get("requirement_id")));
+            item.put("label", r.get("label"));
+            item.put("rationale", r.get("rationale"));
+            item.put("doc_type", r.get("doc_type"));
+            item.put("is_required", r.get("is_required"));
+            item.put("status", r.get("status"));
+            item.put("position", r.get("position"));
+            item.put("marked_na_reason", r.get("marked_na_reason"));
+            item.put("document_id", r.get("document_id") != null ? r.get("document_id").toString() : null);
+            item.put("document_filename", r.get("document_filename"));
+            checklist.add(item);
+        }
         triage.put("checklist", checklist);
-
         return triage;
     }
 
@@ -194,6 +226,9 @@ public class TriageController {
             throw new NotFoundException("Requirement not found: " + rid);
         }
 
+        if (request == null || request.documentId() == null) {
+            throw new com.noticedesk.api.exception.AppValidationException("document_id is required");
+        }
         // Validate document exists
         var docRows = jdbc.queryForList(
                 "SELECT document_id FROM documents WHERE document_id = :did",
@@ -203,18 +238,14 @@ public class TriageController {
         }
 
         jdbc.update(
-                "UPDATE notice_document_requirements SET status = 'uploaded', document_id = :did WHERE requirement_id = :rid",
+                "UPDATE notice_document_requirements SET status = 'uploaded', document_id = :did, updated_at = NOW() WHERE requirement_id = :rid",
                 Map.of("rid", rid, "did", request.documentId()));
 
         refreshTriageStatus(id, tenantId);
 
         log.info("Document attached to checklist: notice_id={} req_id={} doc_id={}", id, rid, request.documentId());
 
-        return Map.of(
-                "requirement_id", rid,
-                "notice_id", id,
-                "status", "uploaded",
-                "document_id", request.documentId());
+        return triagePayload(id);
     }
 
     // ---- POST /v1/notices/{id}/checklist/{rid}/mark-na ----
@@ -241,18 +272,14 @@ public class TriageController {
         String reason = (request != null && request.reason() != null) ? request.reason() : "";
 
         jdbc.update(
-                "UPDATE notice_document_requirements SET status = 'not_applicable', not_applicable_reason = :reason WHERE requirement_id = :rid",
+                "UPDATE notice_document_requirements SET status = 'not_applicable', marked_na_reason = :reason, updated_at = NOW() WHERE requirement_id = :rid",
                 Map.of("rid", rid, "reason", reason));
 
         refreshTriageStatus(id, tenantId);
 
         log.info("Checklist item marked N/A: notice_id={} req_id={}", id, rid);
 
-        return Map.of(
-                "requirement_id", rid,
-                "notice_id", id,
-                "status", "not_applicable",
-                "reason", reason);
+        return triagePayload(id);
     }
 
     // ---- Helper: refresh triage status ----
@@ -269,7 +296,7 @@ public class TriageController {
         String newStatus = (pendingRequired != null && pendingRequired == 0) ? "ready_to_draft" : "ready_to_gather";
 
         jdbc.update(
-                "UPDATE notice_triage SET status = :status, updated_at = NOW() WHERE notice_id = :nid",
+                "UPDATE notice_triage SET status = :status WHERE notice_id = :nid",
                 Map.of("nid", noticeId, "status", newStatus));
 
         log.info("Triage status refreshed: notice_id={} status={}", noticeId, newStatus);
@@ -277,7 +304,10 @@ public class TriageController {
 
     // ---- Request records ----
 
-    public record AttachDocumentRequest(UUID documentId) {}
+    /** The website sends {@code document_id}; {@code documentId} is still accepted. */
+    public record AttachDocumentRequest(
+            @com.fasterxml.jackson.annotation.JsonProperty("document_id")
+            @com.fasterxml.jackson.annotation.JsonAlias("documentId") UUID documentId) {}
 
     public record MarkNaRequest(String reason) {}
 }

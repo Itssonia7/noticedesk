@@ -100,7 +100,7 @@ class ControllerSqlMatchesMigrationsTest {
             // every other controller the website calls (notices.issue / notices.assigned_to, missing before V33, and
             // a matters INSERT without the NOT NULL law made POST /v1/notices answer 500 on Postgres)
             "NoticeController.java", "RoutingController.java", "RegistrationController.java", "ClientController.java",
-            "SearchController.java", "SessionController.java"})
+            "SearchController.java", "SessionController.java", "TriageController.java"})
     void controllerSqlNamesOnlyMigratedColumns(String file) throws Exception {
         String source = Files.readString(CONTROLLERS.resolve(file));
         List<String> statements = MigrationSchema.sqlInJavaSource(source);
