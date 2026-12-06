@@ -62,6 +62,8 @@ class V7Stage3GoldenDraftTest {
     private NewIssueDraftingAgent newIssueAgent;
     private IndianKanoonClient ikClient;
     private V7DraftingPipelineService pipeline;
+    private TemplateFillService fill;
+    private AppProperties props;
 
     /** Facts of one testbench notice, all taken from its JSON file. */
     record NoticeFacts(String noticeId, String documentType, String ocr, String reference, String date, String clientName,
@@ -70,7 +72,7 @@ class V7Stage3GoldenDraftTest {
 
     @BeforeEach
     void setUp() {
-        TemplateFillService fill = new TemplateFillService(null, null, om);
+        fill = new TemplateFillService(null, null, om);
         ReplyAssemblyService assembly = new ReplyAssemblyService(null, null, om);
         matchingAgent = mock(IssueMatchingAgent.class);
         partialAgent = mock(PartialDraftingAgent.class);
@@ -78,7 +80,7 @@ class V7Stage3GoldenDraftTest {
         ikClient = mock(IndianKanoonClient.class);
         HighStakesDraftingAgent highStakesAgent = mock(HighStakesDraftingAgent.class); // isHighStakesActive -> false
 
-        AppProperties props = new AppProperties();
+        props = new AppProperties();
         props.getCitation().setIndiankanoonApiToken("test-token-not-real");
         CitationVerificationAgent citationAgent = new CitationVerificationAgent(om, props, null, null, ikClient);
 
@@ -112,6 +114,46 @@ class V7Stage3GoldenDraftTest {
                         "14", "<p>[DEV - not CA reviewed] DRAFT - partner to review. CLIENT SUMMARY: {{notice.type}} alleging that the benefit of a tax rate reduction or input tax credit was not passed on to recipients. Reply required before the due date.</p>",
                         "15", "<p>[DEV - not CA reviewed] DRAFT - partner to review. FILING CHECKLIST: 1. Written Submissions 2. Price lists before and after the rate change 3. Product-wise computation workings 4. Authorisation Letter 5. Document Annexures.</p>"),
                 null, null, null));
+    }
+
+    // ------------------------------------------------------------------ template citations are verified (base step 7)
+
+    /**
+     * Citations inside a filled template go through the same IndianKanoon check as AI citations, in the same call, so the
+     * per-draft call cap covers both; a citation the cap left unchecked is NOT_CHECKED and fails the blocking check
+     * CHECK_TEMPLATE_CITATIONS_VERIFIED. Before, template citations were never sent to the check. Also: the demand lines
+     * read from the notice by code are checked, and the result carries the context for re-checking edited text.
+     */
+    @Test
+    void templateCitationsAreVerifiedWithinTheCallCapAndAnUncheckedOneBlocks() throws Exception {
+        NoticeFacts n = loadNotice("notice_07_partial_novel_machinery.json");
+        fill.registerInMemoryTemplate(new ReplyTemplate(
+                "TPL-006", 2, "CARD-006", LocalDate.of(2017, 7, 1), LocalDate.of(2099, 12, 31), "draft",
+                List.of(new TemplateBlock("BLK-006-06B", 6, "<p>Synthetic submission relying on Synthetic Traders v Union of India"
+                        + " and Example Industries v State of Gujarat.</p>",
+                        List.of("Synthetic Traders v Union of India", "Example Industries v State of Gujarat"), null)),
+                List.of(), List.of(), "Synthetic summary.", List.of(), null, null, null));
+        Map<String, List<Integer>> paraMap = Map.of("record", List.of(1), "issue", List.of(2, 3, 4), "demand", List.of(5), "directions", List.of(6));
+        mockStage1(n, paraMap, List.of("2", "3", "4"), "synthetic", "full", List.of("CARD-006"));
+        props.getCitation().setMaxCallsPerDraft(1);
+        when(ikClient.search(anyString(), anyString())).thenReturn(List.of());
+
+        DraftingPipelineResult result = pipeline.runPipeline(inputFor(n));
+
+        verify(ikClient, times(1)).search(anyString(), anyString());   // the cap of 1 holds across template citations
+        Map<String, String> status = new HashMap<>();
+        result.citations().forEach(c -> status.put(c.caseName(), c.status() + ":" + c.details()));
+        assertTrue(status.get("Example Industries v State of Gujarat").startsWith("NOT_CHECKED:IK call cap reached"), status.toString());
+        DraftCheckResult tc = result.checkResults().stream()
+                .filter(c -> "CHECK_TEMPLATE_CITATIONS_VERIFIED".equals(c.checkName())).findFirst().orElseThrow();
+        assertFalse(tc.passed());
+        assertEquals(2, ((List<?>) tc.details().get("unverified")).size(), tc.details().toString());
+        assertTrue(com.noticedesk.api.service.findings.DraftFindings.fromChecks(List.of(tc)).stream()
+                .allMatch(com.noticedesk.api.service.findings.DraftFinding::blocking));
+
+        assertTrue(result.checkResults().stream().anyMatch(c -> "CHECK_DEMAND_LINES_ANSWERED".equals(c.checkName())));
+        assertEquals("Section 73", result.checkContext().get(V7DraftingPipelineService.CTX_NOTICE_SECTION));
+        assertFalse(((List<?>) result.checkContext().get(V7DraftingPipelineService.CTX_ISSUES)).isEmpty());
     }
 
     // ------------------------------------------------------------------ notice_07: capital goods ITC (partial)

@@ -506,10 +506,37 @@ public class V7DraftingPipelineService {
             log.info("AI citations: {} listed, {} sent to the check after removing duplicates and the per-issue limit ({} held back)",
                     rawCitations.size(), allCitations.size(), split.beyondLimit().size());
         }
+        // citations inside the filled templates go through the same check, in the same call (one IndianKanoon call cap
+        // per draft); one the cap leaves unchecked is NOT_CHECKED and blocks the draft (CHECK_TEMPLATE_CITATIONS_VERIFIED)
+        List<RawAiCitation> templateCitations = templateCitations(filledTemplates);
+        List<RawAiCitation> toVerify = new ArrayList<>(allCitations);
+        List<VerifiedCitation> templateIdsOnly = new ArrayList<>();
+        for (RawAiCitation c : templateCitations) {
+            if (isCatalogueId(c.caseName())) {
+                if (templateIdsOnly.stream().anyMatch(t -> t.caseName().equals(c.caseName()))) continue;
+                // an opaque catalogue id ("CIT-001") has no case name to look up: never sent, never passed
+                templateIdsOnly.add(new VerifiedCitation(c.caseName(), c.caseName(), c.citedFor(), CitationVerificationAgent.NOT_CHECKED,
+                        null, null, 0.0, "flagged", "template cites a catalogue id with no case name; it cannot be verified",
+                        null, null, null));
+            } else {
+                toVerify.add(c);
+            }
+        }
+        toVerify = CitationVerificationAgent.dedupeCitations(toVerify);
 
         // IndianKanoon calls are priced from configuration and count against the same per-notice cap
-        CitationVerificationResult citationResult = verifyCitations(allCitations, noticeId, budget);
-        List<VerifiedCitation> verified = new ArrayList<>(citationResult.citations());
+        CitationVerificationResult citationResult = verifyCitations(toVerify, noticeId, budget);
+        Set<String> aiIds = new HashSet<>();
+        for (RawAiCitation c : allCitations) aiIds.add(CitationVerificationAgent.citationIdentity(c.caseName()));
+        Set<String> templateIds = new HashSet<>();
+        for (RawAiCitation c : templateCitations) templateIds.add(CitationVerificationAgent.citationIdentity(c.caseName()));
+        List<VerifiedCitation> verified = new ArrayList<>();
+        List<VerifiedCitation> templateVerified = new ArrayList<>(templateIdsOnly);
+        for (VerifiedCitation vc : citationResult.citations()) {
+            String vid = CitationVerificationAgent.citationIdentity(vc.caseName());
+            if (aiIds.contains(vid)) verified.add(vc);
+            if (templateIds.contains(vid)) templateVerified.add(vc);
+        }
         verified.addAll(split.beyondLimit());
         allCitations = new ArrayList<>(allCitations);
         for (VerifiedCitation held : split.beyondLimit()) {
@@ -529,6 +556,11 @@ public class V7DraftingPipelineService {
                     + ", " + Objects.toString(vc.year(), "year not given") + "): " + vc.status()
                     + (vc.details() != null ? " - " + HtmlSanitizer.sanitize(vc.details()) : "")
                     + (CitationVerificationAgent.NOT_FOUND.equals(vc.status()) ? " - citation removed from the text, argument kept" : ""));
+        }
+        for (VerifiedCitation vc : templateVerified) {
+            if (aiIds.contains(CitationVerificationAgent.citationIdentity(vc.caseName()))) continue;   // noted above
+            notes.add("Template citation " + HtmlSanitizer.sanitize(vc.caseName()) + ": " + vc.status()
+                    + (vc.details() != null ? " - " + HtmlSanitizer.sanitize(vc.details()) : ""));
         }
         if (citationResult.flags().contains("MISSING_INDIANKANOON_API_TOKEN")) {
             notes.add("INDIANKANOON_API_TOKEN is not set: AI citations were NOT checked.");
@@ -650,6 +682,17 @@ public class V7DraftingPipelineService {
             draftSections.add(new DraftSection(s.num(), s.title(), bodyHtml));
         }
 
+        // independent checks added after Section 13 was rendered (the partner sees them as draft findings): the demand
+        // lines read from the notice text by code, and the template citations
+        checkResults.add(draftCheckService.demandCoverageCheck(assemblyResult.sections(), fullOcrText));
+        if (!templateCitations.isEmpty()) {
+            checkResults.add(draftCheckService.templateCitationCheck(templateVerified));
+        }
+        List<VerifiedCitation> allVerified = new ArrayList<>(verified);
+        for (VerifiedCitation vc : templateVerified) {
+            if (!aiIds.contains(CitationVerificationAgent.citationIdentity(vc.caseName()))) allVerified.add(vc);
+        }
+
         Set<String> models = new LinkedHashSet<>();
         aiRecords.forEach(r -> models.add(r.model()));
         if (hsResult != null && hsResult.model() != null) models.add(hsResult.model());
@@ -670,7 +713,7 @@ public class V7DraftingPipelineService {
 
         return new DraftingPipelineResult(
                 generatedDraft,
-                verified,
+                allVerified,
                 citationResult.summary(),
                 0, 0, aiOutputs.size() + (hsResult != null ? 1 : 0),
                 matchingResult != null ? matchingResult.inputTokens() : 0,
@@ -678,8 +721,66 @@ public class V7DraftingPipelineService {
                 "end_turn",
                 assemblyResult.paragraphSourceMap(),
                 checkResults,
-                aiRecords
+                aiRecords,
+                checkContext(draftSection, draftStage, matchingResult, templateVerified)
         );
+    }
+
+    /** Check context keys (see {@link DraftingPipelineResult#checkContext}). */
+    public static final String CTX_NOTICE_SECTION = "notice_section";
+    public static final String CTX_STAGE = "stage";
+    public static final String CTX_NOTICE = "notice";
+    public static final String CTX_ISSUES = "issues";
+    public static final String CTX_PARA_MAP = "para_map";
+    public static final String CTX_TEMPLATE_CITATIONS = "template_citations";
+
+    /**
+     * What the deterministic checks need to run again on the edited draft without the pipeline: the provision and stage
+     * template the checks used, the notice block and the matched issues (as JSON-shaped maps), and the template citation
+     * names. Stored with the draft (drafts.check_context).
+     */
+    @SuppressWarnings("unchecked")
+    Map<String, Object> checkContext(String draftSection, String draftStage, MatchingResult mr, List<VerifiedCitation> templateVerified) {
+        ObjectMapper om = objectMapper != null ? objectMapper : new ObjectMapper();
+        Map<String, Object> ctx = new LinkedHashMap<>();
+        try {
+            ctx.put(CTX_NOTICE_SECTION, draftSection);
+            ctx.put(CTX_STAGE, draftStage);
+            if (mr != null) {
+                ctx.put(CTX_NOTICE, mr.notice() != null ? om.convertValue(mr.notice(), Map.class) : null);
+                ctx.put(CTX_ISSUES, mr.issues() != null ? om.convertValue(mr.issues(), List.class) : List.of());
+                ctx.put(CTX_PARA_MAP, mr.paraMap() != null ? om.convertValue(mr.paraMap(), Map.class) : Map.of());
+            }
+            List<String> names = new ArrayList<>();
+            for (VerifiedCitation vc : templateVerified) names.add(vc.caseName());
+            ctx.put(CTX_TEMPLATE_CITATIONS, names);
+        } catch (IllegalArgumentException e) {
+            log.warn("check context could not be built: {}", e.getMessage());
+        }
+        return ctx;
+    }
+
+    private static final java.util.regex.Pattern CATALOGUE_ID = java.util.regex.Pattern.compile("^[A-Z]{2,8}-[A-Z0-9-]*\\d[A-Z0-9-]*$");
+
+    /** True for an opaque catalogue id such as "CIT-001" (no case name an IndianKanoon search could match). */
+    static boolean isCatalogueId(String citation) {
+        return citation != null && CATALOGUE_ID.matcher(citation.trim()).matches();
+    }
+
+    /** The citations of the template blocks that went into the reply, as raw citations for the IndianKanoon check. */
+    static List<RawAiCitation> templateCitations(List<FilledTemplateResult> filledTemplates) {
+        List<RawAiCitation> out = new ArrayList<>();
+        for (FilledTemplateResult ft : filledTemplates != null ? filledTemplates : List.<FilledTemplateResult>of()) {
+            if (ft == null || ft.blocks() == null) continue;
+            for (TemplateFillService.FilledBlock b : ft.blocks()) {
+                for (String c : b.citations() != null ? b.citations() : List.<String>of()) {
+                    if (c != null && !c.isBlank()) {
+                        out.add(new RawAiCitation(c.trim(), null, null, null, "template " + ft.templateId() + " block " + b.blockId()));
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /**

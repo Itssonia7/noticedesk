@@ -296,7 +296,7 @@ public class V7DraftPipelineService {
         checks.addAll(extra);
         return new DraftingPipelineResult(r.draft(), r.citations(), r.citationSummary(), r.ragHitCount(), r.diskCacheHitCount(),
                 r.opusCallCount(), r.totalInputTokens(), r.totalOutputTokens(), r.stopReason(), r.paragraphSourceMap(), checks,
-                r.aiIssueSections());
+                r.aiIssueSections(), r.checkContext());
     }
 
     // ------------------------------------------------------------------ restore
@@ -337,7 +337,14 @@ public class V7DraftPipelineService {
             }
         }
         return new DraftingPipelineResult(draft, citations, r.citationSummary(), r.ragHitCount(), r.diskCacheHitCount(),
-                r.opusCallCount(), r.totalInputTokens(), r.totalOutputTokens(), r.stopReason(), r.paragraphSourceMap(), checks, ai);
+                r.opusCallCount(), r.totalInputTokens(), r.totalOutputTokens(), r.stopReason(), r.paragraphSourceMap(), checks, ai,
+                restoreContext(r.checkContext(), restorer));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> restoreContext(Map<String, Object> ctx, Function<String, String> f) {
+        if (ctx == null || ctx.isEmpty()) return Map.of();
+        return (Map<String, Object>) restoreValue(ctx, f);
     }
 
     private static VerifiedCitation restoreCitation(VerifiedCitation c, Function<String, String> f) {
