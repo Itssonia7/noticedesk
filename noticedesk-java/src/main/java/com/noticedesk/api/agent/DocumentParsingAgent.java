@@ -3,7 +3,9 @@ package com.noticedesk.api.agent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.service.IdentityService;
+import com.noticedesk.api.service.V7DraftPipelineService;
 import com.noticedesk.api.service.llm.*;
+import com.noticedesk.api.service.privacy.KnownIdentifiers;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
@@ -45,22 +47,52 @@ public class DocumentParsingAgent {
                                  String model, String providerName,
                                  Integer inputTokens, Integer outputTokens) {}
 
+    /**
+     * Parses one inbox document. The client is not known yet (routing finds it from what this returns), so the OCR
+     * text and the file name are anonymised by the drafting anonymiser's layout pass ({@link V7DraftPipelineService#prepare})
+     * before the call, the call runs in a privacy scope (the provider refuses a prompt that still holds a value the
+     * anonymiser replaced), and every text of the model's answer has the real values put back before it is checked and
+     * stored, so routing sees the real GSTIN / PAN / name. A placeholder left after restoring fails the parse.
+     */
     public ParsedDocument parseDocument(ParseInput input) {
-        LlmProvider primary = llmFactory.getLlmForAgent("parsing");
-        try {
-            return callProvider(primary, input);
-        } catch (LlmTransientException | JsonSchemaValidationException e) {
-            log.warn("document_parsing_primary_failed error={}", e.getMessage());
+        Masked masked = mask(input);
+        log.info("document_parsing inbox_id={} {}", input.inboxId(), masked.notice().privacyLine());
+        try (DraftRunContext ignored = DraftRunContext.openPrivacyScope(null, masked.notice().privacy())) {
+            LlmProvider primary = llmFactory.getLlmForAgent("parsing");
+            try {
+                return callProvider(primary, masked);
+            } catch (LlmTransientException | JsonSchemaValidationException e) {
+                log.warn("document_parsing_primary_failed error={}", e.getMessage());
+            }
+            Optional<LlmProvider> secondary = llmFactory.getSecondaryLlmForAgent("parsing");
+            if (secondary.isEmpty()) {
+                throw new LlmException("document parsing primary failed and no secondary configured");
+            }
+            return callProvider(secondary.get(), masked);
         }
-        Optional<LlmProvider> secondary = llmFactory.getSecondaryLlmForAgent("parsing");
-        if (secondary.isEmpty()) {
-            throw new LlmException("document parsing primary failed and no secondary configured");
-        }
-        return callProvider(secondary.get(), input);
+    }
+
+    /** The parse input as sent (OCR text and file name anonymised) and the mapping back to the real values. */
+    record Masked(ParseInput input, V7DraftPipelineService.PreparedNotice notice) {}
+
+    /** Separates the file name from the OCR text while both are anonymised in one pass (one consistent mapping). */
+    static final String FILENAME_MARKER = "\n\n[document file name follows]\n";
+
+    static Masked mask(ParseInput input) {
+        String ocr = input.ocrText() != null ? input.ocrText() : "";
+        String filename = input.filename() != null ? input.filename() : "";
+        V7DraftPipelineService.PreparedNotice n = V7DraftPipelineService.prepare(ocr + FILENAME_MARKER + filename, new KnownIdentifiers());
+        String text = n.text();
+        int at = text.lastIndexOf(FILENAME_MARKER);
+        String maskedOcr = at >= 0 ? text.substring(0, at) : text;
+        String maskedFilename = at >= 0 ? text.substring(at + FILENAME_MARKER.length()) : "document";
+        return new Masked(new ParseInput(input.inboxId(), maskedFilename, input.ingestChannel(), maskedOcr,
+                input.ocrProvider(), input.pageCount()), n);
     }
 
     @SuppressWarnings("unchecked")
-    private ParsedDocument callProvider(LlmProvider provider, ParseInput input) {
+    private ParsedDocument callProvider(LlmProvider provider, Masked masked) {
+        ParseInput input = masked.input();
         AppProperties.DocumentParsing cfg = properties.getDocumentParsing();
         String[] prompt = loadPrompt(cfg.getPromptVersion());
         String system = prompt[0];
@@ -75,15 +107,49 @@ public class DocumentParsingAgent {
         LlmResponse response = provider.generateText(system, user,
                 cfg.getMaxTokens(), cfg.getTemperature());
         String raw = stripCodeFence(response.content());
+        Map<String, Object> parsed;
         try {
-            Map<String, Object> parsed = objectMapper.readValue(raw, Map.class);
-            Map<String, Object> sanitized = sanitize(parsed);
-            return new ParsedDocument(sanitized, cfg.getPromptVersion(),
-                    response.model(), response.providerName(),
-                    response.inputTokens(), response.outputTokens());
+            parsed = objectMapper.readValue(raw, Map.class);
         } catch (Exception e) {
             throw new JsonSchemaValidationException("non-JSON response: " + e.getMessage(), e);
         }
+        Map<String, Object> restored = (Map<String, Object>) restore(parsed, masked.notice());
+        Map<String, Object> sanitized;
+        try {
+            sanitized = sanitize(restored);
+        } catch (Exception e) {
+            throw new JsonSchemaValidationException("non-JSON response: " + e.getMessage(), e);
+        }
+        if (carriesPlaceholder(sanitized, masked.notice())) {
+            throw new LlmException("document parsing: the real values could not be put back into the parsed fields; "
+                    + "the parse was not stored");
+        }
+        return new ParsedDocument(sanitized, cfg.getPromptVersion(),
+                response.model(), response.providerName(),
+                response.inputTokens(), response.outputTokens());
+    }
+
+    /** Every string in {@code value} (maps and lists walked) with the real values put back. */
+    static Object restore(Object value, V7DraftPipelineService.PreparedNotice notice) {
+        if (value instanceof String s) return notice.restore(s);
+        if (value instanceof Map<?, ?> m) {
+            Map<Object, Object> out = new LinkedHashMap<>();
+            m.forEach((k, v) -> out.put(k, restore(v, notice)));
+            return out;
+        }
+        if (value instanceof List<?> l) {
+            List<Object> out = new ArrayList<>();
+            for (Object v : l) out.add(restore(v, notice));
+            return out;
+        }
+        return value;
+    }
+
+    static boolean carriesPlaceholder(Object value, V7DraftPipelineService.PreparedNotice notice) {
+        if (value instanceof String s) return V7DraftPipelineService.carriesPlaceholder(s, notice.map());
+        if (value instanceof Map<?, ?> m) return m.values().stream().anyMatch(v -> carriesPlaceholder(v, notice));
+        if (value instanceof List<?> l) return l.stream().anyMatch(v -> carriesPlaceholder(v, notice));
+        return false;
     }
 
     @SuppressWarnings("unchecked")
