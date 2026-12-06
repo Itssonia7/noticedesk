@@ -247,6 +247,12 @@ public class NoticeController {
 
         // Find or create matter
         UUID matterId = findOrCreateMatter(tenantId, request.clientId(), request.registrationId());
+        // notices.law must equal the matter's law (trigger trg_notice_consistency): absent -> the matter's, other -> 422
+        String matterLaw = jdbc.queryForObject("SELECT law FROM matters WHERE matter_id = :mid", Map.of("mid", matterId), String.class);
+        String law = request.law() != null && !request.law().isBlank() ? request.law().trim().toUpperCase() : matterLaw;
+        if (!law.equals(matterLaw)) {
+            throw new AppValidationException("law " + law + " does not match the registration type " + matterLaw);
+        }
 
         UUID noticeId = jdbc.queryForObject(
                 """
@@ -262,24 +268,7 @@ public class NoticeController {
                      'issued')
                 RETURNING notice_id
                 """,
-                Map.ofEntries(
-                        Map.entry("tid", tenantId),
-                        Map.entry("mid", matterId),
-                        Map.entry("cid", request.clientId()),
-                        Map.entry("rid", request.registrationId()),
-                        Map.entry("law", request.law() != null ? request.law().toUpperCase() : ""),
-                        Map.entry("dtype", request.documentType() != null ? request.documentType() : ""),
-                        Map.entry("due", request.dueDate()),
-                        Map.entry("issue_date", request.issueDate()),
-                        Map.entry("hearing", request.hearingDate()),
-                        Map.entry("fy", request.financialYear() != null ? request.financialYear() : ""),
-                        Map.entry("ay", request.assessmentYear() != null ? request.assessmentYear() : ""),
-                        Map.entry("authority", request.authority() != null ? request.authority() : ""),
-                        Map.entry("din", request.dinOrRfn() != null ? request.dinOrRfn() : ""),
-                        Map.entry("num", request.noticeNumber() != null ? request.noticeNumber() : ""),
-                        Map.entry("issue_text", request.issue() != null ? request.issue() : ""),
-                        Map.entry("assigned", request.assignedTo()),
-                        Map.entry("channel", request.ingestChannel() != null ? request.ingestChannel() : "manual")),
+                noticeParams(tenantId, matterId, law, request),
                 UUID.class);
 
         auditService.emit(tenantId, userId, "notice.created", "notices", noticeId.toString(),
@@ -291,6 +280,29 @@ public class NoticeController {
                 "notice_id", noticeId,
                 "matter_id", matterId,
                 "lifecycle_status", "issued");
+    }
+
+    /** Parameters of the notice INSERT; a HashMap because optional fields (dates, assignee) may be null. */
+    private static Map<String, Object> noticeParams(String tenantId, UUID matterId, String law, CreateNoticeRequest request) {
+        Map<String, Object> p = new HashMap<>();
+        p.put("tid", tenantId);
+        p.put("mid", matterId);
+        p.put("cid", request.clientId());
+        p.put("rid", request.registrationId());
+        p.put("law", law);
+        p.put("dtype", request.documentType() != null ? request.documentType() : "");
+        p.put("due", request.dueDate());
+        p.put("issue_date", request.issueDate());
+        p.put("hearing", request.hearingDate());
+        p.put("fy", request.financialYear() != null ? request.financialYear() : "");
+        p.put("ay", request.assessmentYear() != null ? request.assessmentYear() : "");
+        p.put("authority", request.authority() != null ? request.authority() : "");
+        p.put("din", request.dinOrRfn() != null ? request.dinOrRfn() : "");
+        p.put("num", request.noticeNumber() != null ? request.noticeNumber() : "");
+        p.put("issue_text", request.issue() != null ? request.issue() : "");
+        p.put("assigned", request.assignedTo());
+        p.put("channel", request.ingestChannel() != null ? request.ingestChannel() : "manual");
+        return p;
     }
 
     // ---- GET /v1/notices/{id} ----
@@ -507,9 +519,27 @@ public class NoticeController {
     // ---- Helper: find or create matter ----
 
     private UUID findOrCreateMatter(String tenantId, UUID clientId, UUID registrationId) {
+        return findOrCreateMatter(jdbc, tenantId, clientId, registrationId);
+    }
+
+    /**
+     * The client's matter for the registration, created when there is none. matters.law is NOT NULL and a trigger
+     * requires it to equal the registration's type, so it is read from the registration; a registration that is not
+     * this client's (or not this firm's) is a 404.
+     */
+    static UUID findOrCreateMatter(NamedParameterJdbcTemplate jdbc, String tenantId, UUID clientId, UUID registrationId) {
+        var registration = jdbc.queryForList(
+                """
+                SELECT registration_type FROM client_registrations
+                WHERE registration_id = :rid AND client_id = :cid AND tenant_id = CAST(:tid AS uuid)
+                """,
+                Map.of("rid", registrationId, "cid", clientId, "tid", tenantId));
+        if (registration.isEmpty()) {
+            throw new NotFoundException("Registration not found for this client: " + registrationId);
+        }
         var existing = jdbc.queryForList(
-                "SELECT matter_id FROM matters WHERE client_id = :cid AND registration_id = :rid AND deleted_at IS NULL LIMIT 1",
-                Map.of("cid", clientId, "rid", registrationId));
+                "SELECT matter_id FROM matters WHERE client_id = :cid AND registration_id = :rid AND tenant_id = CAST(:tid AS uuid) LIMIT 1",
+                Map.of("cid", clientId, "rid", registrationId, "tid", tenantId));
 
         if (!existing.isEmpty()) {
             return (UUID) existing.get(0).get("matter_id");
@@ -517,11 +547,12 @@ public class NoticeController {
 
         return jdbc.queryForObject(
                 """
-                INSERT INTO matters (tenant_id, client_id, registration_id)
-                VALUES (:tid::uuid, :cid, :rid)
+                INSERT INTO matters (tenant_id, client_id, registration_id, law)
+                VALUES (CAST(:tid AS uuid), :cid, :rid, :law)
                 RETURNING matter_id
                 """,
-                Map.of("tid", tenantId, "cid", clientId, "rid", registrationId),
+                Map.of("tid", tenantId, "cid", clientId, "rid", registrationId,
+                        "law", String.valueOf(registration.get(0).get("registration_type"))),
                 UUID.class);
     }
 

@@ -92,19 +92,8 @@ public class RoutingController {
                 throw new NotFoundException("Client not found: " + clientId);
             }
 
-            // Find or create matter
-            var matterRows = jdbc.queryForList(
-                    "SELECT matter_id FROM matters WHERE client_id = :cid AND registration_id = :rid AND deleted_at IS NULL LIMIT 1",
-                    Map.of("cid", clientId, "rid", registrationId));
-            UUID matterId;
-            if (!matterRows.isEmpty()) {
-                matterId = (UUID) matterRows.get(0).get("matter_id");
-            } else {
-                matterId = jdbc.queryForObject(
-                        "INSERT INTO matters (tenant_id, client_id, registration_id) VALUES (CAST(:tid AS UUID), :cid, :rid) RETURNING matter_id",
-                        Map.of("tid", tenantId, "cid", clientId, "rid", registrationId),
-                        UUID.class);
-            }
+            // Find or create matter (law from the registration; another client's registration is a 404)
+            UUID matterId = NoticeController.findOrCreateMatter(jdbc, tenantId, clientId, registrationId);
 
             // Create notice from inbox document data
             var inboxData = jdbc.queryForList(
@@ -115,13 +104,14 @@ public class RoutingController {
             noticeId = jdbc.queryForObject(
                     """
                     INSERT INTO notices
-                        (tenant_id, matter_id, client_id, registration_id, law, ingest_channel, lifecycle_status)
-                    VALUES
-                        (CAST(:tid AS UUID), :mid, :cid, :rid, 'GST', :channel, 'issued')
+                        (tenant_id, matter_id, client_id, registration_id, law, ingest_channel, lifecycle_status,
+                         source_inbox_id)
+                    SELECT CAST(:tid AS UUID), :mid, :cid, :rid, m.law, :channel, 'issued', :inbox
+                    FROM matters m WHERE m.matter_id = :mid
                     RETURNING notice_id
                     """,
                     Map.of("tid", tenantId, "mid", matterId, "cid", clientId,
-                            "rid", registrationId, "channel", ingestChannel),
+                            "rid", registrationId, "channel", ingestChannel != null ? ingestChannel : "manual", "inbox", id),
                     UUID.class);
 
             log.info("Notice auto-created during manual routing: notice_id={} matter_id={} inbox_id={}", noticeId, matterId, id);
