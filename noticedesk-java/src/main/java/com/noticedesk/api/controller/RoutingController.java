@@ -77,9 +77,9 @@ public class RoutingController {
             throw new NotFoundException("Inbox item not found: " + id);
         }
 
-        UUID noticeId = body.containsKey("notice_id") ? UUID.fromString((String) body.get("notice_id")) : null;
-        UUID clientId = body.containsKey("client_id") ? UUID.fromString((String) body.get("client_id")) : null;
-        UUID registrationId = body.containsKey("registration_id") ? UUID.fromString((String) body.get("registration_id")) : null;
+        UUID noticeId = uuidField(body, "notice_id");
+        UUID clientId = uuidField(body, "client_id");
+        UUID registrationId = uuidField(body, "registration_id");
 
         // If notice_id not supplied but client+registration are, create notice from inbox data
         if (noticeId == null && clientId != null && registrationId != null) {
@@ -131,6 +131,17 @@ public class RoutingController {
         log.info("Inbox item manually routed: inbox_id={} notice_id={} tenant={}", id, noticeId, tenantId);
 
         return Map.of("inbox_id", id, "routing_status", "manual_assignment", "notice_id", noticeId);
+    }
+
+    /** An optional id field of a JSON body: absent or null -> null; not a UUID -> 422 (was a 500). */
+    static UUID uuidField(Map<String, Object> body, String field) {
+        Object v = body != null ? body.get(field) : null;
+        if (v == null || v.toString().isBlank()) return null;
+        try {
+            return UUID.fromString(v.toString().trim());
+        } catch (IllegalArgumentException e) {
+            throw new AppValidationException(field + " is not a valid id");
+        }
     }
 
     @PostMapping("/inbox/{id}/reject")

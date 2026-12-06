@@ -27,7 +27,8 @@ import static org.mockito.Mockito.*;
  * <ul>
  *   <li>GET /v1/registrations/{id}/notices always answered 500: the response was built with Map.of, which refuses the
  *       null last_synced_at;</li>
- *   <li>POST /v1/clients/{id}/registrations for an identifier the firm already holds answered 500 (unique key).</li>
+ *   <li>POST /v1/clients/{id}/registrations for an identifier the firm already holds answered 500 (unique key);</li>
+ *   <li>POST /v1/inbox/{id}/route_manually with a null or malformed id in the body answered 500.</li>
  * </ul>
  */
 class RegistrationRoutesTest {
@@ -83,5 +84,24 @@ class RegistrationRoutesTest {
                 new RoutingController.AddRegistrationRequest("GST", "27ABCDE1234F1Z5", "27", "Maharashtra", null)));
         assertEquals(409, e.getHttpStatus());
         verify(jdbc, never()).queryForObject(contains("INSERT INTO client_registrations"), anyMap(), eq(UUID.class));
+    }
+
+    /** POST /v1/inbox/{id}/route_manually with "registration_id": null answered 500 (UUID.fromString(null)). */
+    @Test
+    void manualRoutingReadsNullOrMalformedIdsWithoutA500() {
+        Map<String, Object> body = new HashMap<>();
+        body.put("client_id", CLIENT.toString());
+        body.put("registration_id", null);
+        assertNull(RoutingController.uuidField(body, "registration_id"));
+        assertNull(RoutingController.uuidField(body, "notice_id"));
+        assertEquals(CLIENT, RoutingController.uuidField(body, "client_id"));
+        body.put("notice_id", "not-an-id");
+        assertThrows(com.noticedesk.api.exception.AppValidationException.class, () -> RoutingController.uuidField(body, "notice_id"));
+        // client only, no registration: the route asks for both (422), never a 500
+        when(jdbc.queryForObject(contains("set_config"), anyMap(), eq(String.class))).thenReturn("ok");
+        when(jdbc.queryForList(contains("FROM documents_inbox"), anyMap())).thenReturn(List.of(Map.of("inbox_id", REG)));
+        body.remove("notice_id");
+        RoutingController c = new RoutingController(jdbc, mock(AuditService.class), new AppProperties());
+        assertThrows(com.noticedesk.api.exception.AppValidationException.class, () -> c.routeManually(REG, body));
     }
 }
