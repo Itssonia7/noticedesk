@@ -236,6 +236,7 @@ public class NoticeController {
         if (request.registrationId() == null) {
             throw new AppValidationException("registrationId is required");
         }
+        ingestChannel(request.ingestChannel());   // an unknown channel is refused before anything is written
 
         // Verify client + registration exist
         var clientRows = jdbc.queryForList(
@@ -282,6 +283,22 @@ public class NoticeController {
                 "lifecycle_status", "issued");
     }
 
+    /** Values of the notices.ingest_channel CHECK (V13). */
+    static final List<String> INGEST_CHANNELS = List.of("web_upload", "mobile_capture", "email", "gst_portal_gsp",
+            "it_portal_aa", "whatsapp");
+    /** A notice added on the website without a channel (the website's "Add notice" sends none). */
+    static final String DEFAULT_INGEST_CHANNEL = "web_upload";
+
+    /** The channel to store: absent -> {@link #DEFAULT_INGEST_CHANNEL}; a value outside the CHECK -> 422. */
+    static String ingestChannel(String requested) {
+        if (requested == null || requested.isBlank()) return DEFAULT_INGEST_CHANNEL;
+        String c = requested.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!INGEST_CHANNELS.contains(c)) {
+            throw new AppValidationException("ingest_channel must be one of " + String.join(", ", INGEST_CHANNELS));
+        }
+        return c;
+    }
+
     /** Parameters of the notice INSERT; a HashMap because optional fields (dates, assignee) may be null. */
     private static Map<String, Object> noticeParams(String tenantId, UUID matterId, String law, CreateNoticeRequest request) {
         Map<String, Object> p = new HashMap<>();
@@ -301,7 +318,7 @@ public class NoticeController {
         p.put("num", request.noticeNumber() != null ? request.noticeNumber() : "");
         p.put("issue_text", request.issue() != null ? request.issue() : "");
         p.put("assigned", request.assignedTo());
-        p.put("channel", request.ingestChannel() != null ? request.ingestChannel() : "manual");
+        p.put("channel", ingestChannel(request.ingestChannel()));
         return p;
     }
 

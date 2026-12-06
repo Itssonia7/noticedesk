@@ -111,7 +111,7 @@ public class RoutingController {
                     RETURNING notice_id
                     """,
                     Map.of("tid", tenantId, "mid", matterId, "cid", clientId,
-                            "rid", registrationId, "channel", ingestChannel != null ? ingestChannel : "manual", "inbox", id),
+                            "rid", registrationId, "channel", ingestChannel != null ? ingestChannel : NoticeController.DEFAULT_INGEST_CHANNEL, "inbox", id),
                     UUID.class);
 
             log.info("Notice auto-created during manual routing: notice_id={} matter_id={} inbox_id={}", noticeId, matterId, id);

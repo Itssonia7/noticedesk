@@ -27,6 +27,8 @@ import static org.mockito.Mockito.*;
  * <ul>
  *   <li>POST /v1/notices answered 500: matters.deleted_at does not exist, the matters INSERT left out the NOT NULL law,
  *       and the INSERT parameters were built with Map.entry, which refuses a null optional date;</li>
+ *   <li>then every notice the website adds answered 500: the website sends no ingest_channel and the default "manual"
+ *       is not a value of the notices.ingest_channel CHECK;</li>
  * </ul>
  */
 class NoticeCreateRoutesTest {
@@ -98,6 +100,17 @@ class NoticeCreateRoutesTest {
         assertEquals("GST", notice.get("law"));
         assertTrue(notice.containsKey("due"));
         assertNull(notice.get("due"));
+        // the website sends no ingest_channel; "manual" (the old default) is not a value of the CHECK
+        assertEquals("web_upload", notice.get("channel"));
+    }
+
+    @Test
+    void anIngestChannelOutsideTheCheckIs422() {
+        NoticeController c = noticeController(true, "GST");
+        var req = new NoticeController.CreateNoticeRequest(CLIENT, REG, "GST", "scn_73", null, null, null, null, null, null,
+                null, null, null, null, "manual");
+        assertThrows(AppValidationException.class, () -> c.createNotice(req));
+        assertEquals("email", NoticeController.ingestChannel("email"));
     }
 
     @Test
