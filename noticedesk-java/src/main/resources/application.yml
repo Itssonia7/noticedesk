@@ -52,7 +52,7 @@ management:
         include: health,info,metrics
   endpoint:
     health:
-      show-details: always
+      show-details: when-authorized
   health:
     mail:
       enabled: false
@@ -71,10 +71,29 @@ noticedesk:
   sentry-dsn: ${SENTRY_DSN:}
   allowed-origins:
     - ${ALLOWED_ORIGINS:http://localhost:3000}
+  # Email + password sign-in (README "Sign-in"). Outside ENVIRONMENT=development/test, or under a prod/production
+  # Spring profile, the app refuses to start without a real AUTH_SESSION_SECRET (32+ bytes, not a known default),
+  # with AUTH_COOKIE_SECURE=false, or with AUTH_DEV_HEADERS_ENABLED=true.
   auth:
     provider: ${AUTH_PROVIDER:dev}
-    clerk-jwks-url: ${CLERK_JWKS_URL:}
-    clerk-issuer: ${CLERK_ISSUER:}
+    session-secret: ${AUTH_SESSION_SECRET:}
+    session-ttl-minutes: ${AUTH_SESSION_TTL_MINUTES:60}
+    session-max-hours: ${AUTH_SESSION_MAX_HOURS:12}
+    cookie-secure: ${AUTH_COOKIE_SECURE:true}
+    login-max-failures: ${AUTH_LOGIN_MAX_FAILURES:5}
+    lockout-minutes: ${AUTH_LOCKOUT_MINUTES:15}
+    login-max-attempts-per-ip: ${AUTH_LOGIN_MAX_ATTEMPTS_PER_IP:30}
+    trusted-proxies: ${AUTH_TRUSTED_PROXIES:}
+    min-password-length: ${AUTH_MIN_PASSWORD_LENGTH:12}
+    # development only: trust X-Dev-User-Id / X-Dev-Tenant-Id headers (curl). Default off.
+    dev-headers-enabled: ${AUTH_DEV_HEADERS_ENABLED:false}
+    # first admin, created at startup when both are set and the email has no login yet (never overwritten)
+    bootstrap:
+      admin-email: ${BOOTSTRAP_ADMIN_EMAIL:}
+      admin-password: ${BOOTSTRAP_ADMIN_PASSWORD:}
+      admin-name: ${BOOTSTRAP_ADMIN_NAME:Firm Admin}
+      tenant-id: ${BOOTSTRAP_TENANT_ID:}
+      firm-name: ${BOOTSTRAP_FIRM_NAME:}
   llm:
     provider-primary: ${LLM_PROVIDER_PRIMARY:stub}
     provider-secondary: ${LLM_PROVIDER_SECONDARY:}
