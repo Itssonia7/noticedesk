@@ -1929,8 +1929,22 @@ model (checks, storage, golden drafts unchanged); a new layout layer (`service/l
   0024 -> V19 CHECK + V30 backfill; 0018 / 0021 / 0022 -> V20 / V21 / V22; 0001-0017 -> V1-V17).
 - No code change; suite unchanged at 773.
 
+## (b57) Verification of the Java-default branch (06-12-2026)
+
+- `mvn -q test` (noticedesk-java): 773 tests, 0 failures, 0 errors, 2 skipped (731 before (b51)).
+- Website: `npm install --no-audit --no-fund --workspaces --include-workspace-root`, then
+  `npm --workspace @noticedesk/web run typecheck` and `run lint`: both pass, no ESLint warnings. `run build` not run (not
+  asked for; CI runs it).
+- `bash scripts/check_sensitive_data.sh --commits 3a47eeb..HEAD`: exit 0. The pre-commit hook (`.githooks`) ran on every
+  commit of this branch.
+- Route scan: every `proxyToApi` call in `apps/web` (39, path and HTTP method) has a Java `@*Mapping` (class prefix and
+  multi-path mappings included). The same scan on `3a47eeb` reports exactly the three routes added in (b51).
+- Not covered by any automated test: the Python backend and `packages/db` tests (unchanged on this branch); a Postgres-backed
+  run of the Java controllers (done once by hand on a local Postgres 16, (b52) / (b54)).
+
 ## (c) Verification
 
+- Offline unit suite (`mvn test`): **773 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b57); website typecheck and lint pass.
 - Offline unit suite (`mvn test`): **773 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b55).
 - Offline unit suite (`mvn test`): **766 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b54).
 - Offline unit suite (`mvn test`): **757 tests, 0 failures, 0 errors, 2 skipped** on 06-12-2026 after (b53).
