@@ -44,7 +44,7 @@ class DraftFormatProfileTest {
         jdbc = mock(NamedParameterJdbcTemplate.class);
         dispatcher = mock(WorkflowDispatcher.class);
         controller = new DraftController(jdbc, mock(AuditService.class), new AppProperties(), dispatcher,
-                mock(DocxExportService.class));
+                mock(DocxExportService.class), mock(com.noticedesk.api.service.findings.DraftFindingsService.class));
         when(jdbc.queryForObject(contains("set_config"), anyMap(), eq(String.class))).thenReturn("ok");
         when(jdbc.queryForList(contains("FROM notices"), anyMap()))
                 .thenReturn(List.of(Map.of("notice_id", NOTICE, "matter_id", MATTER)));

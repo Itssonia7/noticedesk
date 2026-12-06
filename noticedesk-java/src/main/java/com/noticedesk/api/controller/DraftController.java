@@ -43,6 +43,7 @@ public class DraftController {
     private final AppProperties properties;
     private final WorkflowDispatcher workflowDispatcher;
     private final DocxExportService docxExportService;
+    private final com.noticedesk.api.service.findings.DraftFindingsService findingsService;
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -201,7 +202,7 @@ public class DraftController {
     // ---- GET /v1/drafts/{id} ----
 
     @GetMapping("/drafts/{id}")
-    @Transactional(readOnly = true)
+    @Transactional
     public Map<String, Object> getDraft(@PathVariable UUID id) {
         String tenantId = TenantContextHolder.getTenantId();
 
@@ -281,7 +282,157 @@ public class DraftController {
         // a stopped run: the reason the partner sees; the run's spend (also on a complete v7 draft)
         draft.put("failure_reason", row.get("failure_reason"));
         draft.put("cost_inr", row.get("cost_inr") instanceof Number n ? n.doubleValue() : null);
+        putFindings(draft, UUID.fromString(tenantId), id, row.get("status"));
         return draft;
+    }
+
+    /**
+     * The draft's findings (blocking first), the open blocking ones, and whether the draft may be exported / approved.
+     * A run in progress or a stopped run has no findings.
+     */
+    private void putFindings(Map<String, Object> draft, UUID tenantId, UUID draftId, Object status) {
+        if (status != null && RUN_STATES.contains(status.toString())) {
+            draft.put("findings", List.of());
+            draft.put("open_blocking_count", 0);
+            draft.put("blocked", false);
+            return;
+        }
+        List<Map<String, Object>> openBlocking = findingsService.openBlocking(tenantId, draftId);
+        draft.put("findings", findingsService.findings(tenantId, draftId).isEmpty() && !openBlocking.isEmpty()
+                ? openBlocking : findingsService.findings(tenantId, draftId));
+        draft.put("open_blocking_count", openBlocking.size());
+        draft.put("blocked", !openBlocking.isEmpty());
+        draft.put("blocked_reason", openBlocking.isEmpty() ? null : blockedMessage(openBlocking.size()));
+    }
+
+    static String blockedMessage(int n) {
+        return n + " blocking finding" + (n == 1 ? " is" : "s are") + " open: the draft cannot be exported, approved or marked"
+                + " final until " + (n == 1 ? "it is" : "they are") + " fixed in the text or overridden by a firm admin with a reason.";
+    }
+
+    /** 409 with the open blocking findings when the draft has any (export, approval, marking final). */
+    private void refuseWhileBlocked(UUID tenantId, UUID draftId, String action) {
+        List<Map<String, Object>> openBlocking = findingsService.openBlocking(tenantId, draftId);
+        if (openBlocking.isEmpty()) return;
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("draft_id", draftId.toString());
+        details.put("action", action);
+        details.put("open_blocking_count", openBlocking.size());
+        details.put("findings", openBlocking);
+        throw new AppException("This draft cannot be " + action + ": " + blockedMessage(openBlocking.size()), "draft_blocked", 409, details);
+    }
+
+    // ---- GET /v1/drafts/{id}/findings ----
+
+    @GetMapping("/drafts/{id}/findings")
+    @Transactional
+    public Map<String, Object> getFindings(@PathVariable UUID id) {
+        String tenantId = TenantContextHolder.getTenantId();
+        jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)", Map.of("tid", tenantId), String.class);
+        var rows = jdbc.queryForList("SELECT status FROM drafts WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("did", id, "tid", tenantId));
+        if (rows.isEmpty()) throw new NotFoundException("draft not found");
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("draft_id", id.toString());
+        putFindings(out, UUID.fromString(tenantId), id, rows.get(0).get("status"));
+        return out;
+    }
+
+    // ---- POST /v1/drafts/{id}/findings/{findingId}/override ----
+
+    /**
+     * A firm admin accepts ONE open finding with a written reason (who, when and why are stored and shown). Members get
+     * 403; a missing or short reason is 422; a finding that is not open (closed, already overridden) is 409. There is no
+     * route that overrides several findings at once.
+     */
+    @PostMapping("/drafts/{id}/findings/{findingId}/override")
+    @Transactional
+    public Map<String, Object> overrideFinding(@PathVariable UUID id, @PathVariable UUID findingId,
+                                               @RequestBody(required = false) OverrideRequest request) {
+        com.noticedesk.api.security.AuthClaims caller = TenantContextHolder.get();
+        String tenantId = TenantContextHolder.getTenantId();
+        jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)", Map.of("tid", tenantId), String.class);
+        var rows = jdbc.queryForList("SELECT status FROM drafts WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("did", id, "tid", tenantId));
+        if (rows.isEmpty()) throw new NotFoundException("draft not found");
+        if (caller == null || !caller.isAdmin()) {
+            throw new com.noticedesk.api.exception.ForbiddenException("only a firm admin can override a draft finding");
+        }
+        String reason = request != null && request.reason() != null ? request.reason().trim() : "";
+        if (reason.length() < com.noticedesk.api.service.findings.DraftFindingsService.MIN_OVERRIDE_REASON) {
+            throw new AppValidationException("a written reason of at least "
+                    + com.noticedesk.api.service.findings.DraftFindingsService.MIN_OVERRIDE_REASON + " characters is required");
+        }
+        var result = findingsService.override(UUID.fromString(tenantId), id, findingId, caller.userId(), reason);
+        switch (result) {
+            case NOT_FOUND -> throw new NotFoundException("finding not found");
+            case NOT_OPEN -> throw new AppException("this finding is not open (already closed or overridden)", "finding_not_open", 409);
+            default -> { }
+        }
+        auditService.emit(tenantId, caller.userId(), "draft.finding_overridden", "drafts", id.toString(), null,
+                Map.of("finding_id", findingId.toString(), "reason", reason), 2);
+        log.info("Draft finding overridden: draft_id={} finding_id={} by={} tenant={}", id, findingId, caller.userId(), tenantId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("draft_id", id.toString());
+        putFindings(out, UUID.fromString(tenantId), id, rows.get(0).get("status"));
+        return out;
+    }
+
+    // ---- POST /v1/drafts/{id}/status and /approve ----
+
+    /** Draft statuses that mean the reply is approved to leave the firm: blocked while a blocking finding is open. */
+    static final List<String> APPROVED_STATUSES = List.of("client_review", "final", "filed");
+    static final List<String> SETTABLE_STATUSES = List.of("draft", "partner_review", "client_review", "final", "filed");
+
+    /** Approves the draft (status {@code final}). 409 while a blocking finding is open. */
+    @PostMapping("/drafts/{id}/approve")
+    @Transactional
+    public Map<String, Object> approveDraft(@PathVariable UUID id) {
+        return setStatus(id, new StatusRequest("final"));
+    }
+
+    /**
+     * Moves the draft to a status. {@code client_review}, {@code final} and {@code filed} approve the reply and are
+     * refused with 409 (and the findings) while a blocking finding is open; {@code draft} and {@code partner_review} are
+     * always allowed. The change is recorded in approvals_log.
+     */
+    @PostMapping("/drafts/{id}/status")
+    @Transactional
+    public Map<String, Object> setStatus(@PathVariable UUID id, @RequestBody StatusRequest request) {
+        String tenantId = TenantContextHolder.getTenantId();
+        String userId = TenantContextHolder.getUserId();
+        jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)", Map.of("tid", tenantId), String.class);
+        String target = request != null && request.status() != null ? request.status().trim() : "";
+        if (!SETTABLE_STATUSES.contains(target)) {
+            throw badRequest("status must be one of " + String.join(", ", SETTABLE_STATUSES));
+        }
+        var rows = jdbc.queryForList(
+                "SELECT status, approvals_log::text AS approvals_json FROM drafts WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("did", id, "tid", tenantId));
+        if (rows.isEmpty()) throw new NotFoundException("draft not found");
+        refuseRunState(rows.get(0).get("status"));
+        if (APPROVED_STATUSES.contains(target)) {
+            refuseWhileBlocked(UUID.fromString(tenantId), id, "final".equals(target) ? "marked final" : "approved");
+        }
+        @SuppressWarnings("unchecked")
+        List<Object> log = new ArrayList<>((List<Object>) readJson(rows.get(0).get("approvals_json"), List.of()));
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("at", OffsetDateTime.now(ZoneOffset.UTC).toString());
+        entry.put("user_id", userId);
+        entry.put("from", rows.get(0).get("status"));
+        entry.put("to", target);
+        log.add(entry);
+        jdbc.update(
+                """
+                UPDATE drafts SET status = :status, approvals_log = CAST(:log AS jsonb)
+                WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)
+                """, Map.of("status", target, "log", toJsonString(log), "did", id, "tid", tenantId));
+        auditService.emit(tenantId, userId, "draft.status_changed", "drafts", id.toString(),
+                Map.of("status", String.valueOf(rows.get(0).get("status"))), Map.of("status", target), 2);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("draft_id", id.toString());
+        out.put("status", target);
+        return out;
     }
 
     // ---- PATCH /v1/drafts/{id}/section ----
@@ -424,6 +575,11 @@ public class DraftController {
                 """,
                 Map.of("new_did", newDraftId, "old_did", id, "tid", tenantId));
 
+        // the deterministic checks run again on the edited text: findings that no longer apply close, overrides stay
+        List<Map<String, Object>> findings = findingsService.carryForEdit(UUID.fromString(tenantId),
+                (UUID) existing.get("notice_id"), id, newDraftId, nextVersion,
+                com.noticedesk.api.service.findings.DraftFindingsService.toSections(updatedSections));
+
         auditService.emit(tenantId, userId, "draft.section_edited", "drafts", newDraftId.toString(),
                 Map.of("source_draft_id", id.toString(), "section_num", request.sectionNum(),
                         "before_length", beforeBody.length()),
@@ -438,6 +594,10 @@ public class DraftController {
         out.put("version", nextVersion);
         out.put("source_draft_id", id.toString());
         out.put("changed", true);
+        long openBlocking = findings.stream()
+                .filter(f -> "blocking".equals(f.get("severity")) && "open".equals(f.get("status"))).count();
+        out.put("open_blocking_count", openBlocking);
+        out.put("findings", findings);
         return out;
     }
 
@@ -478,6 +638,8 @@ public class DraftController {
 
         Map<String, Object> draft = draftRows.get(0);
         refuseRunState(draft.get("status"));
+        // a draft with an open blocking finding does not leave the system as a Word file (server-side, whatever the UI does)
+        refuseWhileBlocked(UUID.fromString(tenantId), id, "exported");
         UUID matterId = (UUID) draft.get("matter_id");
 
         var matterRows = jdbc.queryForList(
@@ -607,6 +769,12 @@ public class DraftController {
     }
 
     // ---- Request records ----
+
+    /** Body of the override route: the admin's written reason (mandatory). */
+    public record OverrideRequest(String reason) {}
+
+    /** Body of the status route. */
+    public record StatusRequest(String status) {}
 
     /** The website sends snake_case (section_num, body_html, internal_partner_note); camelCase is still accepted. */
     public record EditSectionRequest(

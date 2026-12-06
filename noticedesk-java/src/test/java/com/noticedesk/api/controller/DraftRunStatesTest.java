@@ -37,7 +37,7 @@ class DraftRunStatesTest {
     void setUp() {
         jdbc = mock(NamedParameterJdbcTemplate.class);
         controller = new DraftController(jdbc, mock(AuditService.class), new AppProperties(), mock(WorkflowDispatcher.class),
-                mock(DocxExportService.class));
+                mock(DocxExportService.class), mock(com.noticedesk.api.service.findings.DraftFindingsService.class));
         when(jdbc.queryForObject(contains("set_config"), anyMap(), eq(String.class))).thenReturn("ok");
         TenantContextHolder.set(new AuthClaims("00000000-0000-4000-8000-0000000000a1", TENANT, null));
     }

@@ -59,6 +59,10 @@ public class V7DraftRunner {
     private final ObjectMapper om;
     private final TransactionTemplate tx;
 
+    /** Stores the draft's findings (blocking / warning) and its check context; absent only in narrow unit tests. */
+    @Autowired(required = false)
+    com.noticedesk.api.service.findings.DraftFindingsService findingsService;
+
     @Autowired
     public V7DraftRunner(NamedParameterJdbcTemplate jdbc, V7DraftPipelineService service, DraftCheckService draftCheckService,
                          AuditService auditService, ObjectMapper om, @Autowired(required = false) TransactionTemplate tx) {
@@ -271,6 +275,12 @@ public class V7DraftRunner {
                                            proposition_match_confidence, verified_at, action_taken)
                     VALUES (CAST(:tid AS uuid), :did, :case, :cs, :prop, :status, :url, 1, :ptext, :conf, NOW(), :act)
                     """, cp);
+        }
+        if (findingsService != null) {
+            // the checks' findings, plus leftover anonymisation tokens checked on the restored text, and the context the
+            // checks need to run again when the text is edited
+            findingsService.storeForNewDraft(tenantId, noticeId, draftId, r.checkResults(),
+                    com.noticedesk.api.service.findings.DraftFindingsService.toSections(sections), r.checkContext());
         }
         jdbc.update("UPDATE notices SET lifecycle_status = 'in_progress' WHERE notice_id = :nid AND lifecycle_status = 'issued'",
                 Map.of("nid", noticeId));
