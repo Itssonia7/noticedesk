@@ -92,8 +92,16 @@ public class DocumentController {
                 "status", "uploaded");
     }
 
-    @Transactional
+    /**
+     * Inserts the inbox row in its own transaction with the tenant set: called from {@link #uploadDocument} in this
+     * class, so a {@code @Transactional} annotation would not apply and the transaction-local tenant setting would be
+     * gone before the INSERT (row-level security then refuses the row).
+     */
     public UUID insertInboxRecord(String tenantId, String filename, String key, long size, String hash, String contentType, String ingestChannel) {
+        return tx.execute(status -> insertInboxRow(tenantId, filename, key, size, hash, contentType, ingestChannel));
+    }
+
+    private UUID insertInboxRow(String tenantId, String filename, String key, long size, String hash, String contentType, String ingestChannel) {
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                 Map.of("tid", tenantId), String.class);
 
@@ -250,16 +258,24 @@ public class DocumentController {
                 "OCR can only be retried after it failed (status: " + current.get(0).get("ocr_status") + ")");
     }
 
-    @Transactional
+    /** In its own transaction with the tenant set (called from this class, so {@code @Transactional} would not apply). */
     public void updateOcrStatus(String tenantId, UUID inboxId, String status, String error) {
+        tx.executeWithoutResult(t -> updateOcrStatusInTx(tenantId, inboxId, status, error));
+    }
+
+    private void updateOcrStatusInTx(String tenantId, UUID inboxId, String status, String error) {
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                 Map.of("tid", tenantId), String.class);
         jdbc.update("UPDATE documents_inbox SET ocr_status = :status, ocr_error = :err WHERE inbox_id = :id",
                 Map.of("status", status, "err", error != null ? error : "", "id", inboxId));
     }
 
-    @Transactional
+    /** In its own transaction with the tenant set (called from this class, so {@code @Transactional} would not apply). */
     public void saveOcrCompleted(String tenantId, UUID inboxId, String ocrText, String ocrProvider) {
+        tx.executeWithoutResult(t -> saveOcrCompletedInTx(tenantId, inboxId, ocrText, ocrProvider));
+    }
+
+    private void saveOcrCompletedInTx(String tenantId, UUID inboxId, String ocrText, String ocrProvider) {
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                 Map.of("tid", tenantId), String.class);
         jdbc.update(
@@ -272,8 +288,12 @@ public class DocumentController {
                 Map.of("text", ocrText, "provider", ocrProvider, "id", inboxId));
     }
 
-    @Transactional
+    /** In its own transaction with the tenant set (called from this class, so {@code @Transactional} would not apply). */
     public void saveOcrFailed(String tenantId, UUID inboxId, String error) {
+        tx.executeWithoutResult(t -> saveOcrFailedInTx(tenantId, inboxId, error));
+    }
+
+    private void saveOcrFailedInTx(String tenantId, UUID inboxId, String error) {
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                 Map.of("tid", tenantId), String.class);
         jdbc.update("UPDATE documents_inbox SET ocr_status = 'failed', ocr_error = :err WHERE inbox_id = :id",
