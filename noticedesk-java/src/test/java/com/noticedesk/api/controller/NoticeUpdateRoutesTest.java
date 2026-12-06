@@ -24,6 +24,7 @@ import static org.mockito.Mockito.*;
  * <ul>
  *   <li>PATCH /v1/notices/{id} with a due / hearing date answered 500: the JSON string was bound to a date column
  *       without a cast;</li>
+ *   <li>the saved issue / assignee were never returned: GET read them from the parsed JSON only;</li>
  *   <li>GET /v1/notices/{id}/timeline answered 500: the notice id was bound as text against audit_logs.entity_id
  *       (uuid).</li>
  * </ul>
@@ -58,7 +59,19 @@ class NoticeUpdateRoutesTest {
         body.put("hearing_date", "");
         body.put("assigned_to", "00000000-0000-4000-8000-0000000000a2");
         body.put("issue", "ITC mismatch FY 2021-22");
-        controller.updateNotice(NOTICE, body);
+        Map<String, Object> row = new HashMap<>();
+        row.put("notice_id", NOTICE);
+        row.put("client_id", UUID.randomUUID());
+        row.put("client_legal_name", "Example Synthetic Traders Pvt Ltd");
+        row.put("client_pan", "ABCDE1234F");
+        row.put("registration_id", UUID.randomUUID());
+        row.put("registration_type", "GST");
+        row.put("registration_identifier", "27ABCDE1234F1Z5");
+        row.put("issue", "ITC mismatch FY 2021-22");
+        when(jdbc.queryForList(contains("WHERE n.notice_id = :nid"), anyMap())).thenReturn(List.of(row));
+        Map<String, Object> out = controller.updateNotice(NOTICE, body);
+        // the saved issue comes back from the column (it was read from the parsed JSON only)
+        assertEquals("ITC mismatch FY 2021-22", ((Map<String, Object>) out.get("notice")).get("issue"));
 
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);

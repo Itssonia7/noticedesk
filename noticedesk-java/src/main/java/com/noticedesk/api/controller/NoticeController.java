@@ -125,7 +125,7 @@ public class NoticeController {
         String listSql =
                 """
                 SELECT n.notice_id, n.law, n.document_type, n.due_date, n.financial_year, n.assessment_year,
-                       n.lifecycle_status, n.ingest_channel, n.din_or_rfn, n.raw_extracted_json,
+                       n.lifecycle_status, n.ingest_channel, n.din_or_rfn, n.raw_extracted_json, n.issue, n.assigned_to,
                        c.client_id, c.legal_name AS client_legal_name, c.pan AS client_pan,
                        r.registration_id, r.registration_type, r.identifier_value AS registration_identifier,
                        r.state_code AS registration_state_code, r.state_name AS registration_state_name
@@ -143,9 +143,10 @@ public class NoticeController {
         List<Map<String, Object>> items = new ArrayList<>();
         for (Map<String, Object> r : rawItems) {
             Map<String, Object> m = new HashMap<>(r);
+            // the columns (V33) first; the parsed notice's values only where the column is empty
             if (m.get("raw_extracted_json") instanceof Map<?, ?> rawMap) {
-                m.put("issue", rawMap.get("issue"));
-                m.put("assigned_to", rawMap.get("assigned_to"));
+                if (m.get("issue") == null) m.put("issue", rawMap.get("issue"));
+                if (m.get("assigned_to") == null) m.put("assigned_to", rawMap.get("assigned_to"));
             }
             items.add(m);
         }
@@ -351,6 +352,7 @@ public class NoticeController {
                        n.lifecycle_status, n.ingest_channel,
                        n.pan_gstin_reconciliation_status, n.parse_confidence, n.verification_status,
                        n.raw_extracted_json, n.manual_corrections_json, n.created_at, n.updated_at,
+                       n.issue, n.assigned_to,
                        c.client_id, c.legal_name AS client_legal_name, c.pan AS client_pan,
                        c.entity_type AS client_entity_type, c.industry AS client_industry,
                        r.registration_id, r.registration_type, r.identifier_value AS registration_identifier,
@@ -375,8 +377,9 @@ public class NoticeController {
                 : Map.of();
 
         Map<String, Object> noticeMap = new HashMap<>(row);
-        noticeMap.put("issue", raw.get("issue"));
-        noticeMap.put("assigned_to", raw.get("assigned_to"));
+        // the columns (V33) first; the parsed notice's values only where the column is empty
+        if (noticeMap.get("issue") == null) noticeMap.put("issue", raw.get("issue"));
+        if (noticeMap.get("assigned_to") == null) noticeMap.put("assigned_to", raw.get("assigned_to"));
 
         Map<String, Object> clientMap = Map.of(
                 "client_id", row.get("client_id").toString(),
