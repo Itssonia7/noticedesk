@@ -109,6 +109,9 @@ public class V7DraftingPipelineService {
     /** Draft flag (warn): a value read for a template variable was not of the variable's kind and was not used. */
     public static final String FLAG_VARIABLE_REJECTED = "warn:template_variable_rejected";
 
+    /** Why a production draft run stops when the matcher found nothing to answer. */
+    public static final String NO_ISSUES_FOUND = "issue matching found no issue to answer in the notice";
+
     /** Client-facing placeholder for an AI issue the writer could not (or was not allowed to) write. */
     public static final String AI_FAILED_PLACEHOLDER = "[[PARTNER: AI draft failed — write manually]]";
     public static final String AI_SKIPPED_COST_CAP_PLACEHOLDER = "[[PARTNER: AI draft skipped — cost cap]]";
@@ -149,6 +152,11 @@ public class V7DraftingPipelineService {
     @Autowired(required = false)
     public void setCatalogueService(CatalogueService catalogueService) {
         this.catalogueService = catalogueService;
+    }
+
+    /** The assembly service (tests register in-memory stage templates on it). */
+    public ReplyAssemblyService replyAssemblyService() {
+        return replyAssemblyService;
     }
 
     /** The learned library: every new-issue writer output for an issue with no card is saved there; null skips it. */
@@ -335,6 +343,17 @@ public class V7DraftingPipelineService {
     }
 
     public DraftingPipelineResult runPipeline(DraftingInput input, UUID tenantIdArg, UUID noticeIdArg) {
+        return runPipeline(input, tenantIdArg, noticeIdArg, null, false);
+    }
+
+    /**
+     * As {@link #runPipeline(DraftingInput, UUID, UUID)} with the caller's {@code budget} (the production draft run
+     * passes a strict per-draft budget, {@link com.noticedesk.api.service.llm.DraftRunGuard#budget}; null = the
+     * per-notice budget from configuration). With {@code failOnNoIssues} a matching result with no issue stops the
+     * run ({@link MatchingFailedException}) instead of assembling a reply with nothing to answer.
+     */
+    public DraftingPipelineResult runPipeline(DraftingInput input, UUID tenantIdArg, UUID noticeIdArg,
+                                              NoticeCallBudget callerBudget, boolean failOnNoIssues) {
         log.info("V7DraftingPipelineService starting Stage 1 issue matching execution");
 
         UUID tenantId = tenantIdArg != null ? tenantIdArg : UUID.randomUUID();
@@ -357,7 +376,7 @@ public class V7DraftingPipelineService {
             log.info("Stage {} chosen from notice section '{}' (triage document_type was {})", noticeType, noticeSectionRaw, triageType);
         }
 
-        NoticeCallBudget budget = NoticeCallBudget.fromProperties(properties, apiUsageLogService);
+        NoticeCallBudget budget = callerBudget != null ? callerBudget : NoticeCallBudget.fromProperties(properties, apiUsageLogService);
         Set<String> stageFlags = new LinkedHashSet<>();
 
         String fullOcrText = input != null && input.noticeOcrExcerpt() != null ? input.noticeOcrExcerpt() : "";
@@ -392,6 +411,10 @@ public class V7DraftingPipelineService {
         if (withCodeDefects != matchingResult) {
             matchingResult = withCodeDefects;
             issues = matchingResult.issues();
+        }
+        if (failOnNoIssues && issues.isEmpty()) {
+            log.error("v7 pipeline stopped for notice {}: issue matching and the code defect checks found no issue", noticeId);
+            throw new MatchingFailedException(NO_ISSUES_FOUND);
         }
 
         // ---- Stage 1a: response-stage correction of the primary cards by code, before any template is selected

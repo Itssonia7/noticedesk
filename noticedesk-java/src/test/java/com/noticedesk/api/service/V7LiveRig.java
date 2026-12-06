@@ -1,16 +1,10 @@
 package com.noticedesk.api.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.noticedesk.api.agent.CitationVerificationAgent;
 import com.noticedesk.api.agent.CitationVerificationAgent.VerifiedCitation;
 import com.noticedesk.api.agent.DraftingAgent;
-import com.noticedesk.api.agent.HighStakesDraftingAgent;
 import com.noticedesk.api.agent.IndianKanoonClient;
-import com.noticedesk.api.agent.IssueMatchingAgent;
-import com.noticedesk.api.agent.NewIssueDraftingAgent;
-import com.noticedesk.api.agent.PartialDraftingAgent;
 import com.noticedesk.api.agent.ShortlistAiFailedException;
-import com.noticedesk.api.agent.ShortlistTitleAgent;
 import com.noticedesk.api.agent.TemplateVariableAgent;
 import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.model.matching.DraftCheckResult;
@@ -19,10 +13,7 @@ import com.noticedesk.api.service.llm.ApiUsageLogService;
 import com.noticedesk.api.service.llm.LlmFactory;
 import com.noticedesk.api.service.llm.LlmFatalException;
 import com.noticedesk.api.service.matching.CatalogueService;
-import com.noticedesk.api.service.matching.DraftCheckService;
 import com.noticedesk.api.service.matching.GstStateCodes;
-import com.noticedesk.api.service.matching.ReplyAssemblyService;
-import com.noticedesk.api.service.matching.TemplateFillService;
 import com.noticedesk.api.testsupport.BenchNoticeRows;
 import com.noticedesk.api.testsupport.LiveRunGuard;
 import com.noticedesk.api.testsupport.PrivateSetSupport;
@@ -232,33 +223,12 @@ final class V7LiveRig {
         RunCostLedger ledger = RunCostLedger.attach(usageLogService, System.out);
         guard.attach(usageLogService);
 
-        IssueMatchingAgent matchingAgent = new IssueMatchingAgent(llmFactory, catalogueService, usageLogService, props, jdbc, om);
-        // REQUIRED for the same reason as setCatalogueService below: without it the shortlist uses labels only
-        matchingAgent.setShortlistTitleAgent(new ShortlistTitleAgent(props, om, usageLogService, llmFactory));
-        PartialDraftingAgent partialAgent = new PartialDraftingAgent(props, om, usageLogService, llmFactory);
-        NewIssueDraftingAgent newIssueAgent = new NewIssueDraftingAgent(props, om, usageLogService, llmFactory);
-        HighStakesDraftingAgent highStakesAgent = new HighStakesDraftingAgent(props, om, usageLogService, llmFactory);
-        // one call per notice on the partial-drafting model: card-specific template variables from the notice text
-        TemplateVariableAgent variableAgent = new TemplateVariableAgent(props, om, usageLogService, llmFactory, catalogueService);
-
         IndianKanoonClient ikClient = new IndianKanoonClient(om);
         // the live report shows every IndianKanoon search (formInput, status, hit count, first five titles) and comparison
         ikClient.setSearchLogSink(line -> System.out.println("  " + line));
-        CitationVerificationAgent citationAgent = new CitationVerificationAgent(om, props, usageLogService, jdbc, ikClient);
-
-        TemplateFillService fillService = new TemplateFillService(jdbc.getJdbcTemplate(), props, om);
-        fillService.setLearnedLibrary(learnedLibrary);
-        ReplyAssemblyService assemblyService = new ReplyAssemblyService(jdbc.getJdbcTemplate(), props, om);
-        DraftCheckService checkService = new DraftCheckService(jdbc);
-
-        V7DraftingPipelineService pipelineService = new V7DraftingPipelineService(
-                matchingAgent, jdbc, om, fillService, assemblyService, checkService,
-                partialAgent, newIssueAgent, highStakesAgent, citationAgent, variableAgent, props, usageLogService
-        );
-        // REQUIRED: the pipeline is built by hand here, so Spring's setter injection does not run; without this call
-        // the post-matching stage correction (and the code defect card lookup) silently never runs in live tests
-        pipelineService.setCatalogueService(catalogueService);
-        pipelineService.setLearnedLibrary(learnedLibrary);
+        // the production wiring (the website's draft run builds the pipeline the same way)
+        V7DraftingPipelineService pipelineService = V7PipelineWiring.build(new V7PipelineWiring.Parts(
+                props, jdbc, om, llmFactory, usageLogService, catalogueService, learnedLibrary, ikClient));
 
         File resultsDir = new File("../testbench/results");
         if (!resultsDir.exists() && !resultsDir.mkdirs()) {
@@ -286,11 +256,7 @@ final class V7LiveRig {
 
     /** The same result with {@code extra} check rows appended to its check results (a result without rows gets them). */
     static DraftingPipelineResult withExtraChecks(DraftingPipelineResult r, List<DraftCheckResult> extra) {
-        List<DraftCheckResult> checks = new ArrayList<>(r.checkResults() != null ? r.checkResults() : List.of());
-        checks.addAll(extra);
-        return new DraftingPipelineResult(r.draft(), r.citations(), r.citationSummary(), r.ragHitCount(), r.diskCacheHitCount(),
-                r.opusCallCount(), r.totalInputTokens(), r.totalOutputTokens(), r.stopReason(), r.paragraphSourceMap(), checks,
-                r.aiIssueSections());
+        return V7DraftPipelineService.withExtraChecks(r, extra);
     }
 
     /**

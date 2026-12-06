@@ -50,10 +50,10 @@ final class PdfNoticeSteps {
      */
     static final String STRICT_ENV = "NOTICE_ANONYMISE_STRICT";
     /** The warn flag set on a notice whose anonymised text still carries value-shaped tokens (shapes only, never a value). */
-    static final String FLAG_ANONYMISER_RESIDUAL = "warn:anonymiser_residual";
-    static final String CHECK_ANONYMISER_RESIDUAL = "FLAG_ANONYMISER_RESIDUAL";
+    static final String FLAG_ANONYMISER_RESIDUAL = V7DraftPipelineService.FLAG_ANONYMISER_RESIDUAL;
+    static final String CHECK_ANONYMISER_RESIDUAL = V7DraftPipelineService.CHECK_ANONYMISER_RESIDUAL;
     /** The provider whose calls may proceed with a residual under strict mode (the paid, no-training Anthropic API). */
-    static final String TRUSTED_PROVIDER = "anthropic";
+    static final String TRUSTED_PROVIDER = V7DraftPipelineService.TRUSTED_PROVIDER;
 
     // ---------------------------------------------------------------- privacy settings
 
