@@ -1,5 +1,5 @@
 // Sprint 2: shared inbox types. Mirror the documents_inbox table and the
-// Pydantic models in apps/api/app/models/inbox.py.
+// inbox responses of the Java backend (noticedesk-java).
 
 export type OcrStatus = "pending" | "in_progress" | "completed" | "failed";
 

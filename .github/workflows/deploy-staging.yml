@@ -11,7 +11,7 @@ on:
 # secrets.
 jobs:
   deploy:
-    name: deploy api + web to staging
+    name: deploy backend + web to staging
     runs-on: ubuntu-latest
     environment: staging
     steps:
@@ -21,5 +21,5 @@ jobs:
           echo "Sprint 1: deploy hook is wired but no remote infrastructure yet."
           echo "Once AWS creds + Vercel project are configured, this job will:"
           echo "  1. terraform apply -var-file=envs/staging.tfvars"
-          echo "  2. push apps/api Docker image to ECR and update ECS service"
+          echo "  2. push the noticedesk-java image to ECR and update ECS service"
           echo "  3. trigger Vercel deployment for apps/web"

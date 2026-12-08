@@ -10,8 +10,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  api:
-    name: api (lint + type + test) + db schema tests
+  db:
+    name: db schema tests (packages/db)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -29,32 +29,11 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Install API
-        working-directory: apps/api
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-      - name: Ruff
-        working-directory: apps/api
-        run: ruff check .
-      - name: Mypy
-        working-directory: apps/api
-        run: mypy app
       - name: Apply DB migrations + run schema tests
         env:
           PGPASSWORD: noticedesk
           DATABASE_URL: postgres://noticedesk:noticedesk@localhost:5432/noticedesk_test
         run: bash packages/db/tests/run_all.sh
-      - name: Pytest
-        working-directory: apps/api
-        env:
-          ENVIRONMENT: development
-          AUTH_PROVIDER: dev
-          DATABASE_URL: postgresql+asyncpg://noticedesk:noticedesk@localhost:5432/noticedesk_test
-        run: pytest
 
   web:
     name: web (lint + typecheck + build)
@@ -75,7 +54,7 @@ jobs:
       - name: Build web
         env:
           NEXT_TELEMETRY_DISABLED: "1"
-          NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
+          NEXT_PUBLIC_API_BASE_URL: http://localhost:9090
         run: npm --workspace @noticedesk/web run build
 
   java:
