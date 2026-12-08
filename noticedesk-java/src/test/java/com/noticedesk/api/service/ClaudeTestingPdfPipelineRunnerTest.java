@@ -55,7 +55,7 @@ public class ClaudeTestingPdfPipelineRunnerTest {
         String resolvedWorkspaceId = System.getenv("ANTHROPIC_WORKSPACE_ID");
         String resolvedGeminiKey = System.getenv("GEMINI_API_KEY");
         if (resolvedApiKey == null || resolvedApiKey.isBlank() || resolvedWorkspaceId == null || resolvedWorkspaceId.isBlank()) {
-            Path envPath = Paths.get("../apps/api/.env");
+            Path envPath = Paths.get(".env"); // noticedesk-java/.env (local, gitignored)
             if (Files.exists(envPath)) {
                 List<String> lines = Files.readAllLines(envPath);
                 for (String line : lines) {

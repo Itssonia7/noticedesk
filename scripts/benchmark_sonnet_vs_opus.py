@@ -132,12 +132,19 @@ def export_legal_pleading(raw_text, docx_path, pdf_path):
     build_docx(blocks, docx_path)
     build_pdf(blocks, pdf_path)
 
-def main():
-    api_key = ""
-    with open("apps/api/.env") as f:
+def load_api_key(env_path="noticedesk-java/.env"):
+    """ANTHROPIC_API_KEY from the environment, else from the Java backend's local (gitignored) .env file."""
+    api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+    if api_key or not os.path.exists(env_path):
+        return api_key
+    with open(env_path) as f:
         for line in f:
             if line.startswith("ANTHROPIC_API_KEY="):
-                api_key = line.strip().split("=")[1]
+                api_key = line.strip().split("=", 1)[1]
+    return api_key
+
+def main():
+    api_key = load_api_key()
     
     workspace_id = os.environ.get("ANTHROPIC_WORKSPACE_ID", "")
     
