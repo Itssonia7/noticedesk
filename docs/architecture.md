@@ -34,8 +34,8 @@ Hard invariants:
                 └──────────────┬───────────┘
                                │  REST/JSON over HTTPS
                 ┌──────────────▼───────────┐
-                │  FastAPI (AWS Mumbai)    │
-                │  apps/api                │
+                │  Spring Boot (AWS Mumbai)│
+                │  noticedesk-java         │
                 │   ├─ /v1/health          │
                 │   ├─ /v1/session         │
                 │   └─ middleware:         │

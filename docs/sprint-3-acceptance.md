@@ -1,5 +1,8 @@
 # Sprint 3 — Parsing Agent + PAN-Centric Routing + Inbox Routing UI
 
+> **Historical record.** The Python backend (`apps/api`) and its commands referenced below were removed; see
+> [`python-backend-removal.md`](python-backend-removal.md). Current setup: the root `README.md`.
+
 ## Acceptance checklist
 
 | # | Criterion | Where it lives | How to verify |

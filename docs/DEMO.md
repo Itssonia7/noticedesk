@@ -5,44 +5,37 @@ rough; adjust to the partner's questions.
 
 ## Prep — 15 minutes before the partner sits down
 
-1. **Set environment variables in the shell that will run uvicorn:**
+1. **Set environment variables in the shell that will run the Java backend:**
    ```bash
    export ANTHROPIC_API_KEY=sk-ant-…              # real Claude
    export LLM_PROVIDER_PRIMARY=anthropic
-   export CITATION_PROVIDER=indiankanoon          # optional but punchy
+   export CITATION_PROVIDER=indiankanoon          # optional
    export INDIANKANOON_API_TOKEN=…                # if you have one; stub is fine otherwise
 
-   # The OCR provider is still the stub by default (Google Doc AI is the
-   # production option). To make the stub-parser produce a sensible canned
-   # response for ANY PDF the partner uploads — instead of only
-   # "GST Notice.pdf" / "drc-01.pdf" — set:
-   export STUB_DEFAULT_CANNED=acme_mh_asmt10      # any .pdf → Acme MH ASMT-10
+   # With the stub OCR/parser, any uploaded PDF parses as this canned notice (the default):
+   export STUB_DEFAULT_CANNED=acme_mh_asmt10
    ```
 
-2. **Reset the demo dataset** so the partner sees a known state:
-   ```bash
-   make db-reset
-   ```
-   Expected: 5 clients · 40 notices · 30 matters.
+2. **Reset the demo dataset** so the partner sees a known state: drop and recreate `noticedesk_dev`
+   (README, "1. Database setup"), start the backend once so Flyway creates the schema, then
+   `psql noticedesk_dev -f seed_demo.sql`.
 
-3. **Pre-generate a draft on the Acme DRC-01 (n3)** so you don't burn 60s
-   live. The pre_seed_draft script below does this; run once before the demo.
-   See `scripts/preseed_demo_draft.py`.
-
-4. **Start both servers** and confirm the demo banner shows "Claude · claude-opus-4-7":
+3. **Start both servers** and confirm the demo banner shows the Claude model:
    ```bash
    # Terminal 1
-   cd apps/api && .venv/bin/uvicorn app.main:app --reload --port 8000
+   cd noticedesk-java && mvn spring-boot:run      # port 9090
    # Terminal 2
    cd apps/web && npm run dev
    ```
 
+4. **Generate one draft before the partner arrives** (Acme DRC-01) so you don't wait live.
+
 5. **Open `http://localhost:3000/dashboard`** in a clean browser window
-   (no extra tabs). Log in with the prefilled seed IDs.
+   (no extra tabs). Sign in with the admin you created (README, "Sign-in").
 
 6. **Confirm**: the demo banner at the top should read
    `Demo mode · LLM Claude · claude-opus-4-7 · …`. If it says "stub", your
-   env vars didn't propagate to the uvicorn process.
+   env vars didn't reach the Java backend process.
 
 ## The 25-minute walkthrough
 
@@ -108,19 +101,6 @@ Inbox row state changes live — OCR "pending → in_progress → completed",
 then routing fires and the row disappears with a toast pointing at the
 new matter. The partner experiences "I dropped a file in and 4 seconds
 later I'm on a matter view with the parsed facts."
-
-For a hands-off rehearsal of the same path (run from a second terminal
-on your laptop, **not** in front of the partner):
-
-```bash
-STUB_DEFAULT_CANNED=acme_mh_asmt10 make demo-walk
-# or with their real PDF:
-STUB_DEFAULT_CANNED=acme_mh_asmt10 make demo-walk PDF=~/Downloads/some-notice.pdf
-```
-
-`make demo-walk` posts the file, polls the inbox row through every
-status transition, and prints the final notice + draft URL. Use it to
-sanity-check the pipeline 5 minutes before the partner sits down.
 
 ### 0:14 — 0:20 — Matter view + Draft reply
 
@@ -215,7 +195,7 @@ Likely questions to anticipate:
 
 ## After the demo
 
-- Run `make db-reset` again so the next session starts clean.
+- Reset the dataset again (prep step 2) so the next session starts clean.
 - Capture any partner concerns in a Linear / Notion log; the brief has
   explicit Phase 2/3 carve-outs but the partner may surface something
   new.

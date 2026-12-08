@@ -11,27 +11,18 @@ Litigation-first tax operating system for Indian CA firms. Sprint 1: foundation 
 ```
 /apps
   /web              Next.js 14 App Router frontend
-  /api              FastAPI backend (Python 3.11+) — legacy, scheduled for removal
-/noticedesk-java     Spring Boot backend (Java 21) — the default backend
+/noticedesk-java     Spring Boot backend (Java 21)
 /packages
-  /db               PostgreSQL migrations and seed data (legacy, used with apps/api)
-  /shared           TypeScript types shared between web and api
+  /db               Original SQL migrations + schema tests and demo seed (reference; Flyway is the source of truth)
+  /shared           TypeScript types shared by the website
   /agents           Python agent prompts and orchestration (placeholder for V2 sprints)
 /infra              Terraform for AWS Mumbai
 /docs               Architecture decision records
 ```
 
-The **Java backend (`noticedesk-java`, port `9090`) is the default** and will be the only backend. The Python
-backend (`apps/api`, port `8000`) is legacy and scheduled for removal; it stays in the repository as the reference
-until then.
-
-|            | Java (`noticedesk-java`) — default                               | Python (`apps/api`) — legacy     |
-| ---------- | ------------------------------------------------------------------ | -------------------------------- |
-| Port       | `9090`                                                           | `8000`                           |
-| Migrations | `noticedesk-java/src/main/resources/db/migration/*.sql` (Flyway, source of truth) | `packages/db/migrations/*.sql` |
-| Commands   | `make java-test`, `make java-run`                                | `make api-test`                  |
-
-The frontend defaults to the Java backend. To point it at Python instead, see [Running the frontend](#3-frontend-nextjs).
+The backend is **`noticedesk-java`** (Spring Boot, port `9090`). Its Flyway migrations
+(`noticedesk-java/src/main/resources/db/migration/`) are the schema's source of truth. The former Python backend was
+removed; see [`docs/python-backend-removal.md`](docs/python-backend-removal.md).
 
 > **Do not use the website with real client notices yet.** The draft button runs the one-shot drafting path, not the
 > v7 pipeline (issue matching, templates, citation checks), and on that server path client details (names, PAN,
@@ -52,8 +43,7 @@ See `docs/adr/0001-pan-centric-identity-model.md`.
 
 - **PostgreSQL 16+** running locally
 - **Node.js 18+** and `npm`
-- **Python 3.11+** (for the Python backend) — or **Java 21 + Maven** (for the Java backend)
-- `uv` (Python package manager) — install with `pip install uv`
+- **Java 21 + Maven**
 
 ---
 
@@ -68,17 +58,8 @@ psql noticedesk_dev -c "GRANT ALL PRIVILEGES ON DATABASE noticedesk_dev TO notic
 psql noticedesk_dev -c "GRANT ALL ON SCHEMA public TO noticedesk_app;"
 ```
 
-Apply migrations — **pick the path matching the backend you're running**:
-
-**Python backend** (uses `packages/db/migrations/`):
-
-```bash
-make db-reset
-```
-
-This wipes, re-applies all migrations, and loads the demo seed (`packages/db/seeds/phase1_demo.sql`) in one step.
-
-**Java backend** (Flyway migrations run automatically on startup — see step 2b). If you hit a broken migration state from a previous run, drop and recreate the DB first:
+Flyway applies the migrations automatically when the backend starts (step 2). If you hit a broken migration state
+from a previous run, drop and recreate the DB first:
 
 ```bash
 psql postgres -c "DROP DATABASE IF EXISTS noticedesk_dev;"
@@ -86,7 +67,7 @@ psql postgres -c "CREATE DATABASE noticedesk_dev;"
 psql noticedesk_dev -c "GRANT ALL ON SCHEMA public TO noticedesk_app;"
 ```
 
-Then load demo data manually after the app starts once (see `seed_demo.sql` at the repo root, or `packages/db/seeds/phase1_demo.sql` — both work against either backend's schema):
+Then load demo data after the backend has started once:
 
 ```bash
 psql noticedesk_dev -f seed_demo.sql
@@ -94,47 +75,7 @@ psql noticedesk_dev -f seed_demo.sql
 
 ---
 
-## 2a. Backend — Python (FastAPI), port 8000
-
-```bash
-cd apps/api
-uv sync
-cp .env.example .env   # defaults work out of the box for local dev
-uv run uvicorn app.main:app --reload --port 8000
-
-.\apps\api\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000 --app-dir apps\apib
-```
-
-Health check: `GET http://localhost:8000/v1/health`
-
-Key `.env` defaults (already stub-mode, no API keys required to run):
-
-- `LLM_PROVIDER_PRIMARY=stub` — set to `anthropic` + `ANTHROPIC_API_KEY=sk-ant-...` for real draft generation
-- `OCR_PROVIDER_PRIMARY=stub` — set to `google_doc_ai` or `azure_doc_intel` for real OCR
-- `CITATION_PROVIDER=stub` — set to `indiankanoon` + `INDIANKANOON_API_TOKEN=...` for real citation verification
-- `INDIANKANOON_COST_INR_PER_SEARCH=0` / `INDIANKANOON_COST_INR_PER_FRAGMENT=0` — real INR price of one IndianKanoon
-  search / fragment call (set from your IndianKanoon plan); logged per call and counted against the per-notice cost cap
-- `CITATIONS_MAX_PER_ISSUE=3` — cases an AI writer may cite per issue; extra cases stay in the text but are
-  NOT_CHECKED (never sent to IndianKanoon) and listed in the partner note
-- `SHORTLIST_TITLE_MAX_CARDS=15` — cards kept from the AI shortlist title pass (ranked answer, first N kept at
-  temperature 0), so the matching prompt is the same size from run to run on the same notice
-- `SHORTLIST_AI_REQUIRED=true` — a shortlist title pass that fails or returns nothing usable STOPS the notice before the
-  paid matching call (`block:shortlist_ai_failed`; the run goes on to the next notice); set `off` to match by labels
-  only with `warn:shortlist_ai_skipped`
-- `CATALOGUE_INCLUDE_PROVISIONAL=true` — v7 matching also sees issue cards / reply templates promoted from an approved
-  AI issue section (`POST /api/v7/ai-sections/{id}/promote`); set `false` to match against CA-approved content only
-- `AUTH_PROVIDER=dev` — dev header bypass of the **Python** backend, only works when `ENVIRONMENT=development` (the
-  Java backend and the website use real sign-in, see "Sign-in" below)
-
-Run tests:
-
-```bash
-cd apps/api && pytest
-```
-
----
-
-## 2b. Backend — Java (Spring Boot), port 9090
+## 2. Backend — Java (Spring Boot), port 9090
 
 ```bash
 cd noticedesk-java
@@ -144,7 +85,11 @@ mvn spring-boot:run
 
 Flyway applies all migrations automatically on startup. Health check: `GET http://localhost:9090/v1/health`
 
-Config is in `noticedesk-java/src/main/resources/application.yml` (same env var names as the Python `.env.example` above where applicable — `DATABASE_URL`, `ANTHROPIC_API_KEY`, etc.)
+Config is in `noticedesk-java/src/main/resources/application.yml`; every setting can be overridden by an environment
+variable (`DATABASE_URL`, `ANTHROPIC_API_KEY`, ...; names in [`noticedesk-java/.env.example`](noticedesk-java/.env.example)).
+All providers default to stubs, so no API keys are needed to run locally.
+
+Run tests: `make java-test` (or `cd noticedesk-java && mvn -q test`).
 
 v7 drafting (Java only):
 
@@ -190,11 +135,7 @@ npm run dev
 
 Open **http://localhost:3000**
 
-By default the frontend proxies to the **Java backend on port 9090** (`NEXT_PUBLIC_API_BASE_URL` in `.env.local`). To point it at the **Python backend** instead, edit `apps/web/.env.local`:
-
-```
-NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
-```
+The frontend calls the **Java backend on port 9090** (`NEXT_PUBLIC_API_BASE_URL` in `.env.local`).
 
 ### Sign-in
 
@@ -279,19 +220,15 @@ curl http://localhost:9090/v1/notices -b "nd_session=$TOKEN"
 # state-changing calls also need: -H 'X-Requested-With: NoticeDesk'
 ```
 
-(The legacy Python backend on port 8000 still uses its own dev headers; see `apps/api`.)
-
 ---
 
-## One-shot everything (Python stack)
+## One-shot checks
 
 ```bash
-make db-reset      # migrations + seed data
-make api-test       # backend tests
-make web-test        # frontend typecheck + lint + build
+make java-test     # backend tests
+make web-test      # frontend typecheck + lint + build
+make db-test       # schema tests for packages/db (needs a local Postgres)
 ```
-
-See the `Makefile` for demo-prep targets (`demo-prep`, `demo-preflight`, `demo-walk`) that wire up real LLM/OCR providers for a partner demo.
 
 ---
 

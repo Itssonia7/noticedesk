@@ -1,5 +1,8 @@
 # Sprint 1 — Foundation Scaffold: Acceptance Checklist
 
+> **Historical record.** The Python backend (`apps/api`) and its commands referenced below were removed; see
+> [`python-backend-removal.md`](python-backend-removal.md). Current setup: the root `README.md`.
+
 The following acceptance criteria are met by the artifacts in this branch.
 
 | # | Criterion | Where it lives | How to verify |

@@ -48,8 +48,8 @@ the production domain is provisioned:
 3. SES MX record + receipt-rule set in the same Mumbai region as the rest
    of the stack.
 
-Until then, the webhook can be exercised end-to-end via the integration
-test in `apps/api/tests/test_email_inbound.py`.
+Until then, the webhook can be exercised by posting to `POST /v1/email/inbound`
+on a local Java backend (`EmailController`).
 
 ## Apply
 

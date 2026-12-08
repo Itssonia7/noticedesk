@@ -1,5 +1,8 @@
 # Sprint 2 — Document Upload + OCR + Email Forwarding: Acceptance Checklist
 
+> **Historical record.** The Python backend (`apps/api`) and its commands referenced below were removed; see
+> [`python-backend-removal.md`](python-backend-removal.md). Current setup: the root `README.md`.
+
 | # | Criterion | Where it lives | How to verify |
 |---|---|---|---|
 | 1 | User uploads a 5-page PDF and sees it appear in inbox within 3 seconds. | `POST /v1/documents/upload` + `useInboxPoll` (3 s interval). | Run `apps/web` + `apps/api`, sign in, drop a PDF on `/inbox`. |

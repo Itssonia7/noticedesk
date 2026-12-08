@@ -45,28 +45,19 @@ ANTHROPIC_MODEL=claude-opus-4-7        # or claude-sonnet-4-6 for cheaper
 
 ### 1.3 Install the SDK
 
-```bash
-cd apps/api && .venv/bin/pip install -e ".[anthropic]"
-```
-
-The optional extra is defined in `apps/api/pyproject.toml`. CI installs
-without it; production explicitly adds it.
+Nothing to install: the Java backend ships its Anthropic client.
 
 ### 1.4 (Recommended) Enable prompt caching
 
 The drafting system prompt is >1024 tokens and reused on every call.
-Anthropic charges 90% less on cache reads. Apply the
-[prompt-caching headers](https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching)
-to `AnthropicProvider.generate_text()` in
-`app/services/llm/anthropic.py`. **One small code change**, ~10 lines.
+Anthropic charges 90% less on cache reads. The Java provider
+(`noticedesk-java/.../service/llm/AnthropicLlmProvider.java`) already takes a
+`cacheSystemPrompt` flag.
 
 ### 1.5 Verify
 
 ```bash
 make demo-status                  # ANTHROPIC_API_KEY = set
-.venv/bin/python -m app.agents.evals.drafting.eval_runner
-# Hand-grade the 10 fixture outputs against Vipul's gold-standard drafts
-# for factual accuracy + hallucination rate.
 ```
 
 The demo banner LLM chip flips to `Claude · claude-opus-4-7`.
@@ -100,16 +91,11 @@ GOOGLE_DOC_AI_PROCESSOR_ID=e8c1a4b9d2f3e7a5
 GOOGLE_APPLICATION_CREDENTIALS=/etc/noticedesk/docai-sa.json
 ```
 
-### 2.3 Install the SDK
+### 2.3 Java backend status
 
-```bash
-cd apps/api && .venv/bin/pip install google-cloud-documentai
-```
-
-(Not declared as an optional extra today — runs through the lazy import
-in `app/services/ocr/google_document_ai.py`. To make it a proper extra,
-add a `google_doc_ai` group to `pyproject.toml` alongside the existing
-`anthropic` / `openai` groups.)
+The Java backend does not implement `google_doc_ai` or `azure_doc_intel` yet: `OcrFactory` logs a
+warning and falls back to the stub. Use `OCR_PROVIDER_PRIMARY=local` (PDF text layer + tesseract)
+or `gemini` until a provider class is added.
 
 ### 2.4 (Optional) Provision Azure Document Intelligence as fallback
 
@@ -123,7 +109,6 @@ If Google Doc AI rate-limits or fails:
 OCR_PROVIDER_FALLBACK=azure_doc_intel
 AZURE_DOC_INTEL_ENDPOINT=https://noticedesk-docai.cognitiveservices.azure.com/
 AZURE_DOC_INTEL_API_KEY=…
-pip install azure-ai-documentintelligence azure-core
 ```
 
 ### 2.5 Verify
@@ -287,93 +272,11 @@ Demo banner Citations chip flips to `indiankanoon`.
 
 ---
 
-## 4. Auth — Clerk (legacy Python backend only)
+## 4. Auth
 
-> The website and the Java backend (`noticedesk-java`) do not use Clerk: they use the Java backend's own email +
-> password sign-in. Its settings (`AUTH_SESSION_SECRET`, `BOOTSTRAP_ADMIN_*`, ...) and how to create the first admin
-> are in the README, section "Sign-in". This section applies only to the legacy Python backend (`apps/api`).
-
-Used by: `app/core/auth.py`, every API request.
-
-> This is the only one with non-trivial code work — `_verify_clerk` in
-> `app/core/auth.py` currently raises `NotImplementedError`.
-
-### 4.1 Provision
-
-- Clerk Dashboard → create application in `asia` region.
-- Authentication → Multi-Factor → enable TOTP (recommended for partners).
-- Organizations → enable. Map one Clerk org per CA firm.
-- API keys → copy the **Issuer URL** (e.g. `https://<your-app>.clerk.accounts.dev`)
-  and **JWKS URL** (`<issuer>/.well-known/jwks.json`).
-- Sessions → set the session token lifetime to 24h (default 7d is too
-  generous for litigation data).
-
-### 4.2 Env vars
-
-```bash
-ENVIRONMENT=production
-AUTH_PROVIDER=clerk
-CLERK_JWKS_URL=https://<your-app>.clerk.accounts.dev/.well-known/jwks.json
-CLERK_ISSUER=https://<your-app>.clerk.accounts.dev
-```
-
-`ENVIRONMENT != development` causes `_verify_dev` to reject all
-`X-Dev-*` headers (see `auth.py:48`), so the cookie path is closed
-automatically.
-
-### 4.3 Code changes needed
-
-1. **Implement `_verify_clerk`** in `app/core/auth.py`. Use `pyjwt` +
-   the JWKS URL to verify the bearer token's signature, then read `sub`
-   as `user_id` and the `org_id` claim as `tenant_id`. Roughly:
-   ```python
-   import httpx, jwt
-   from jwt.algorithms import RSAAlgorithm
-
-   async def _verify_clerk(self, request: Request) -> AuthClaims:
-       token = _extract_bearer(request)
-       if not token:
-           raise AuthError("missing bearer token")
-       jwks = await self._fetch_jwks_cached()
-       unverified_header = jwt.get_unverified_header(token)
-       key_data = next(k for k in jwks["keys"] if k["kid"] == unverified_header["kid"])
-       public_key = RSAAlgorithm.from_jwk(json.dumps(key_data))
-       claims = jwt.decode(token, public_key, algorithms=["RS256"], issuer=self._settings.clerk_issuer)
-       if "org_id" not in claims:
-           raise AuthError("clerk token missing org_id claim — make sure Organizations is enabled")
-       return AuthClaims(user_id=claims["sub"], tenant_id=claims["org_id"], email=claims.get("email"))
-   ```
-   Add a 5-minute JWKS cache so we don't hit Clerk on every request.
-
-2. **Migration to map Clerk org IDs → tenant rows**. The seed today
-   uses `tenant_id = 11111111-…`. In production, each Clerk org's
-   `org_id` becomes the tenant. Two options:
-   - Use Clerk's `org_id` directly as `tenant_id` (UUIDs both). Cleanest.
-   - Add a `clerk_org_id TEXT UNIQUE` column on `tenants` and look up
-     tenant_id by org_id in middleware.
-
-3. **Frontend** — replace `/login` page with Clerk's `<SignIn />`
-   component. `apps/web/lib/session.ts` drops the cookie reader and
-   reads `auth().userId` from `@clerk/nextjs`. The BFF proxies stop
-   forwarding `X-Dev-*` and forward the Clerk session JWT in
-   `Authorization: Bearer <token>` instead.
-
-This is ~1 day of work + testing. Don't skip it before signing a paid
-firm.
-
-### 4.4 Verify
-
-```bash
-curl https://api.your-domain.in/v1/dashboard/status_counts \
-  -H "Authorization: Bearer <a real Clerk JWT>"
-# 200 OK with the tenant's counts
-
-curl https://api.your-domain.in/v1/dashboard/status_counts \
-  -H "X-Dev-User-Id: 11111111-…" -H "X-Dev-Tenant-Id: 22222222-…"
-# 401 — dev headers rejected
-```
-
-Demo banner Auth chip flips to `clerk`.
+The website and the Java backend use the Java backend's own email + password sign-in. Its settings
+(`AUTH_SESSION_SECRET`, `BOOTSTRAP_ADMIN_*`, ...) and how to create the first admin are in the
+README, section "Sign-in". There is no Clerk integration.
 
 ---
 
@@ -469,19 +372,12 @@ For Cloud, also set:
 TEMPORAL_TLS_CERT=/etc/noticedesk/temporal.crt
 TEMPORAL_TLS_KEY=/etc/noticedesk/temporal.key
 ```
-(Wire these in `app/workflows/dispatcher.py` `TemporalDispatcher.__init__`.)
+(Not read yet: `WorkflowDispatcher` in the Java backend runs inline and has a TODO for Temporal.)
 
 ### 6.3 Code work
 
-The `TemporalDispatcher` class exists. The `Workflow` definitions in
-`app/workflows/temporal_defs.py` need to be registered with the Temporal
-worker process. Run the worker in a separate container:
-
-```bash
-cd apps/api && .venv/bin/python -m app.workflows.worker
-# (file doesn't exist yet — needs ~30 lines to register the workflows
-#  + activities with the SDK's Worker())
-```
+A Temporal dispatcher and worker must be written for the Java backend
+(`noticedesk-java/.../workflow/WorkflowDispatcher.java` runs everything inline today).
 
 ### 6.4 Frontend change
 
@@ -550,7 +446,7 @@ Connectors → Email Forwarding card.
 
 ### 8.1 Provision
 
-- `sentry.io` → create project, type Python (FastAPI).
+- `sentry.io` → create project, type Java (Spring Boot).
 - Copy the DSN.
 
 ### 8.2 Env var
@@ -559,7 +455,8 @@ Connectors → Email Forwarding card.
 SENTRY_DSN=https://<key>@<org>.ingest.sentry.io/<project-id>
 ```
 
-That's it. `app/main.py:31` initializes Sentry only when DSN is set.
+The Java backend reads it as `noticedesk.sentry-dsn` (`application.yml`); check that Sentry
+reports from your build before relying on it.
 
 ### 8.3 Verify
 
@@ -568,15 +465,11 @@ it lands in the Sentry UI within 60s.
 
 ---
 
-## 9. Frontend — Clerk + production domain
-
-Beyond auth (covered in §4):
+## 9. Frontend — production domain
 
 - Set `NEXT_PUBLIC_API_BASE_URL=https://api.noticedesk.in` in
   `apps/web/.env.production`.
 - Domain + TLS — Cloudflare in front of the load balancer.
-- Replace `apps/web/app/login/page.tsx` with Clerk's `<SignIn />`.
-- Wrap `app/layout.tsx` in `<ClerkProvider>`.
 - Hide the demo banner — it auto-hides when `ENVIRONMENT != development`
   AND every provider is real (see `apps/web/components/shell/demo-banner.tsx`).
 
@@ -593,14 +486,8 @@ make demo-status
 curl https://api.noticedesk.in/v1/demo/providers | jq
 # Every "is_stub" / "is_dev" / "is_local" should be false.
 
-# Eval the parser against the 6 fixture PDFs with real Doc AI + Claude.
-.venv/bin/python -m app.agents.evals.eval_runner --mode real
-
-# Eval the drafter on the 10-matter fixtures with real Claude.
-.venv/bin/python -m app.agents.evals.drafting.eval_runner
-
 # RLS check: make sure tenant A cannot see tenant B's clients.
-# Create two test firms in Clerk, sign in as user A, query /v1/clients,
+# Create two test firms, sign in as a user of firm A, query /v1/clients,
 # confirm zero overlap.
 
 # Generate + export one filing-grade .docx and open it in Word.
@@ -623,10 +510,9 @@ When all 10 checks pass, the demo banner auto-hides. You're production-ready.
 | Google Doc AI | 50 PDFs × 5 pages × ₹0.15/page | 400 |
 | IndianKanoon paid tier | unlimited | 3,000 |
 | AWS (RDS t4g.small + S3 + SES) | 5GB DB + 50GB S3 + 200 emails | 4,500 |
-| Clerk Pro | per MAU pricing, ~5 users | 1,500 |
 | Sentry Team | 50K events/month | 2,000 |
 | Temporal Cloud | 10K actions/month | 800 |
-| **Total** | | **₹32,200 – ₹42,200** |
+| **Total** | | **₹30,700 – ₹40,700** |
 
 Charge ₹75K-1L/month per firm to maintain ~50% gross margin including
 your time.
