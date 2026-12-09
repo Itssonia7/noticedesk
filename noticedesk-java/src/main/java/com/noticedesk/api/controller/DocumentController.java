@@ -317,7 +317,8 @@ public class DocumentController {
                 """
                 SELECT di.inbox_id, di.original_filename, di.file_size_bytes, di.page_count,
                        di.mime_type, di.ocr_status, di.ocr_provider_used, di.ocr_error,
-                       di.ingest_channel, di.parse_status, di.routing_status,
+                       di.ingest_channel, di.parse_status, di.parse_attempts, di.parse_error,
+                       di.routing_status, di.routing_error,
                        di.routing_anomaly_details, di.parsed_to_notice_id,
                        c.legal_name AS matched_client_name,
                        CASE

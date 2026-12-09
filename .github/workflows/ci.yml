@@ -60,6 +60,23 @@ jobs:
   java:
     name: java (mvn test)
     runs-on: ubuntu-latest
+    # A Postgres with pgvector for the real-transaction tests (testsupport/PostgresRig); without
+    # NOTICEDESK_TEST_PG_URL those tests are skipped.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NOTICEDESK_TEST_PG_URL: jdbc:postgresql://localhost:5432/postgres?user=postgres&password=postgres
     defaults:
       run:
         working-directory: noticedesk-java

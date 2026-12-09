@@ -73,6 +73,10 @@ public class RagStoreService {
         return out;
     }
 
+    /**
+     * Indexes a document of the matter ({@code documents} row {@code documentId}). A database error is logged and
+     * skipped (the chunks stay searchable in memory).
+     */
     public List<EvidenceChunk> indexEvidenceDocument(
             UUID tenantId,
             UUID matterId,
@@ -80,6 +84,27 @@ public class RagStoreService {
             String filename,
             String content,
             String documentType) {
+        return index(tenantId, matterId, documentId, null, filename, content, documentType, false);
+    }
+
+    /**
+     * Indexes an uploaded notice that was routed to {@code matterId}. The notice lives in {@code documents_inbox}, not
+     * in {@code documents}, so the chunks carry the inbox row in {@code source_inbox_id} and no {@code document_id}
+     * (V35). A database error is thrown, not swallowed: the caller runs this in its own transaction after routing has
+     * committed, and must see the failure (a failed statement aborts the whole Postgres transaction).
+     */
+    public List<EvidenceChunk> indexInboxNotice(
+            UUID tenantId,
+            UUID matterId,
+            UUID inboxId,
+            String filename,
+            String content,
+            String documentType) {
+        return index(tenantId, matterId, null, inboxId, filename, content, documentType, true);
+    }
+
+    private List<EvidenceChunk> index(UUID tenantId, UUID matterId, UUID documentId, UUID sourceInboxId,
+                                      String filename, String content, String documentType, boolean throwOnDbError) {
 
         if (content == null || content.isBlank()) {
             return List.of();
@@ -95,13 +120,12 @@ public class RagStoreService {
             List<Double> vector = vectors.get(i);
 
             EvidenceChunk chunk = new EvidenceChunk(
-                    UUID.randomUUID(), tenantId, matterId, documentId,
+                    UUID.randomUUID(), tenantId, matterId, documentId != null ? documentId : sourceInboxId,
                     documentType, filename, i, chunkText,
                     embeddingService.estimateTokens(chunkText),
                     vector, OffsetDateTime.now(), null
             );
             created.add(chunk);
-            IN_MEMORY_EVIDENCE_STORE.add(chunk);
 
             if (jdbc != null) {
                 try {
@@ -109,10 +133,10 @@ public class RagStoreService {
                     jdbc.update(
                             """
                             INSERT INTO evidence_chunks (
-                                chunk_id, tenant_id, matter_id, document_id, document_type,
+                                chunk_id, tenant_id, matter_id, document_id, source_inbox_id, document_type,
                                 filename, chunk_index, content, token_count, embedding
                             ) VALUES (
-                                :chunk_id, :tenant_id, :matter_id, :document_id, :document_type,
+                                :chunk_id, :tenant_id, :matter_id, :document_id, :source_inbox_id, :document_type,
                                 :filename, :chunk_index, :content, :token_count, :embedding::vector
                             )
                             """,
@@ -121,6 +145,7 @@ public class RagStoreService {
                                     .addValue("tenant_id", tenantId)
                                     .addValue("matter_id", matterId)
                                     .addValue("document_id", documentId)
+                                    .addValue("source_inbox_id", sourceInboxId)
                                     .addValue("document_type", documentType)
                                     .addValue("filename", filename)
                                     .addValue("chunk_index", i)
@@ -128,11 +153,13 @@ public class RagStoreService {
                                     .addValue("token_count", chunk.tokenCount())
                                     .addValue("embedding", vecStr)
                     );
-                } catch (Exception e) {
+                } catch (RuntimeException e) {
+                    if (throwOnDbError) throw e;
                     log.debug("Database evidence chunk insert skipped or deferred: {}", e.getMessage());
                 }
             }
         }
+        IN_MEMORY_EVIDENCE_STORE.addAll(created);
         return created;
     }
 

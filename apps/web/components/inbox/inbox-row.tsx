@@ -75,6 +75,17 @@ export function InboxRow({ item, onView, onResolved }: InboxRowProps) {
             {ocrFailed && item.ocr_error ? (
               <p className="mt-1 text-xs text-red-600">{item.ocr_error}</p>
             ) : null}
+            {item.parse_status === "failed" && item.parse_error ? (
+              <p className="mt-1 text-xs text-red-600">
+                Parsing stopped: {item.parse_error}
+              </p>
+            ) : null}
+            {item.parse_status === "pending" && item.parse_error ? (
+              <p className="mt-1 text-xs text-amber-700">{item.parse_error}</p>
+            ) : null}
+            {item.routing_error && !rejected ? (
+              <p className="mt-1 text-xs text-red-600">{item.routing_error}</p>
+            ) : null}
             {retryError ? (
               <p className="mt-1 text-xs text-red-600">{retryError}</p>
             ) : null}

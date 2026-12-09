@@ -39,7 +39,13 @@ export interface InboxItem {
   ocr_error: string | null;
   ingest_channel: IngestChannel;
   parse_status: ParseStatus;
+  // How many times the model parse was started for this row (capped by the backend).
+  parse_attempts?: number | null;
+  // Why the parse failed or was stopped; shown in the inbox.
+  parse_error?: string | null;
   routing_status: RoutingStatus;
+  // Why routing stopped after a successful parse; shown in the inbox.
+  routing_error?: string | null;
   routing_anomaly_details: Record<string, unknown> | null;
   parsed_to_notice_id: string | null;
   matched_client_name: string | null;
