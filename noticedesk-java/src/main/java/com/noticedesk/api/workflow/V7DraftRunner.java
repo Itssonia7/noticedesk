@@ -297,9 +297,10 @@ public class V7DraftRunner {
                     """, Map.of("mid", row.get("matter_id")), String.class);
             text = docs.isEmpty() ? null : docs.get(0);
         }
+        Object instructions = job.get("partner_instructions");
         return new V7DraftPipelineService.DraftRequest(tenantId, noticeId, draftId, text, knownIdentifiers(row),
                 str(row.get("document_type")), null, str(row.get("issue_date")), str(row.get("financial_year")),
-                (String) job.get("tone"));
+                (String) job.get("tone"), instructions != null && !instructions.toString().isBlank() ? instructions.toString() : null);
     }
 
     /** The client's identifiers from the firm's records: anonymised wherever they appear, never sent to a model. */

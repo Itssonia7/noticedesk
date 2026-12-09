@@ -113,6 +113,23 @@ public class NewIssueDraftingAgent {
             boolean highStakes,
             NoticeCallBudget budget
     ) {
+        return generateNewIssueDraft(issue, noticeInfo, fullOcrText, stageName, noticeId, highStakes, budget, null);
+    }
+
+    /**
+     * As above, with the reviewing partner's instructions (already anonymised with the notice) appended to the
+     * per-issue prompt, labelled as the partner's instructions; null or blank = none.
+     */
+    public NewIssueDraftingResult generateNewIssueDraft(
+            MatchedIssue issue,
+            MatchedNoticeInfo noticeInfo,
+            String fullOcrText,
+            String stageName,
+            UUID noticeId,
+            boolean highStakes,
+            NoticeCallBudget budget,
+            String partnerInstructions
+    ) {
         String agentKey = highStakes ? "high_stakes" : "new_issue";
         // high-stakes issues are written with this agent's prompt by the high-stakes model: log them as such
         String label = (highStakes ? "HighStakesDraftingAgent" : "NewIssueDraftingAgent") + " issue #" + issue.issueNo();
@@ -149,6 +166,7 @@ public class NewIssueDraftingAgent {
             noticePrompt = "NOTICE CONTEXT:\n" + noticeContext;
             issuePrompt = "ISSUE TO ANSWER:\n" + issuePayload;
         }
+        issuePrompt = WriterCall.withPartnerInstructions(issuePrompt, partnerInstructions);
 
         try {
             LlmProvider llmProvider = llmFactory.getLlmForAgent(agentKey);

@@ -31,6 +31,23 @@ import java.util.function.Function;
 @Slf4j
 final class WriterCall {
 
+    /**
+     * {@code userPrompt} with the reviewing partner's instructions appended, stated plainly as instructions from the
+     * reviewing partner (the text is already anonymised with the notice; the run's privacy guard checks it). Unchanged
+     * when there are none.
+     */
+    static String withPartnerInstructions(String userPrompt, String instructions) {
+        if (instructions == null || instructions.isBlank()) return userPrompt;
+        return (userPrompt != null ? userPrompt : "") + "\n\n" + PARTNER_INSTRUCTIONS_HEADING + "\n" + instructions.strip()
+                + "\n" + PARTNER_INSTRUCTIONS_END;
+    }
+
+    static final String PARTNER_INSTRUCTIONS_HEADING = "INSTRUCTIONS FROM THE REVIEWING PARTNER (the chartered accountant who "
+            + "reviews and signs this reply). Follow them when writing your part of the reply, as long as they are consistent "
+            + "with the notice, the facts given and the law; they are not part of the notice:";
+    static final String PARTNER_INSTRUCTIONS_END = "END OF THE REVIEWING PARTNER'S INSTRUCTIONS";
+
+
     private static final int RAW_SAMPLE_CHARS = 400;
 
     private WriterCall() {}

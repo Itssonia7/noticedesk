@@ -475,7 +475,7 @@ public class V7DraftingPipelineService {
                 continue;
             }
             IssueAiOutput out = runIssueWriter(issue, ft, matchingResult, fullOcrText, noticeType, noticeId, highStakes, notes,
-                    budget, stageFlags);
+                    budget, stageFlags, input != null ? input.partnerInstructions() : null);
             if (out != null) aiOutputs.add(out);
         }
 
@@ -1332,7 +1332,7 @@ public class V7DraftingPipelineService {
      */
     private IssueAiOutput runIssueWriter(MatchedIssue issue, FilledTemplateResult ft, MatchingResult mr, String fullOcrText,
                                          String stage, UUID noticeId, boolean highStakes, List<String> notes,
-                                         NoticeCallBudget budget, Set<String> flags) {
+                                         NoticeCallBudget budget, Set<String> flags, String partnerInstructions) {
         boolean partial = "partial".equalsIgnoreCase(issue.status());
         boolean usePartial = partial && partialDraftingAgent != null;
         if (!usePartial && newIssueDraftingAgent == null) {
@@ -1347,7 +1347,8 @@ public class V7DraftingPipelineService {
         }
         int refusalsBefore = budget.budgetRefusals();
         List<String> writerNotes = new ArrayList<>();
-        IssueAiOutput out = callIssueWriter(issue, ft, mr, fullOcrText, stage, noticeId, highStakes, writerNotes, budget, usePartial);
+        IssueAiOutput out = callIssueWriter(issue, ft, mr, fullOcrText, stage, noticeId, highStakes, writerNotes, budget, usePartial,
+                partnerInstructions);
         if (out == null && budget.budgetRefusals() > refusalsBefore) {
             // the writer's own pre-call check refused the (first or retry) call: worst case over the cap
             String why = budget.lastRefusal();
@@ -1365,15 +1366,18 @@ public class V7DraftingPipelineService {
 
     private IssueAiOutput callIssueWriter(MatchedIssue issue, FilledTemplateResult ft, MatchingResult mr, String fullOcrText,
                                           String stage, UUID noticeId, boolean highStakes, List<String> notes,
-                                          NoticeCallBudget budget, boolean usePartial) {
+                                          NoticeCallBudget budget, boolean usePartial, String partnerInstructions) {
+        boolean withInstructions = partnerInstructions != null && !partnerInstructions.isBlank();
         if (usePartial) {
             ReplyTemplate template = null;
             if (ft != null && ft.cardId() != null && !"NONE".equals(ft.templateId()) && !"MISSING_PERIOD".equals(ft.templateId())) {
                 Object period = issue.facts() != null ? issue.facts().get("period") : null;
                 template = templateFillService.selectTemplateForCardAndPeriod(ft.cardId(), period != null ? period.toString() : null);
             }
-            PartialDraftingResult r = partialDraftingAgent.generatePartialDrafting(issue, mr.notice(), template, stage, noticeId,
-                    highStakes, budget);
+            PartialDraftingResult r = withInstructions
+                    ? partialDraftingAgent.generatePartialDrafting(issue, mr.notice(), template, stage, noticeId, highStakes, budget,
+                            partnerInstructions)
+                    : partialDraftingAgent.generatePartialDrafting(issue, mr.notice(), template, stage, noticeId, highStakes, budget);
             if (r == null || r.sections() == null || r.sections().isEmpty()) {
                 notes.add("Issue #" + issue.issueNo() + ": " + (highStakes ? "high-stakes" : "partial-drafting")
                         + " writer returned no usable output; left to the partner (write manually).");
@@ -1395,8 +1399,10 @@ public class V7DraftingPipelineService {
         if (!"none".equalsIgnoreCase(issue.status())) {
             notes.add("Issue #" + issue.issueNo() + " (" + issue.status() + "): no usable template, written by the new-issue writer.");
         }
-        NewIssueDraftingResult r = newIssueDraftingAgent.generateNewIssueDraft(issue, mr.notice(), fullOcrText, stage, noticeId,
-                highStakes, budget);
+        NewIssueDraftingResult r = withInstructions
+                ? newIssueDraftingAgent.generateNewIssueDraft(issue, mr.notice(), fullOcrText, stage, noticeId, highStakes, budget,
+                        partnerInstructions)
+                : newIssueDraftingAgent.generateNewIssueDraft(issue, mr.notice(), fullOcrText, stage, noticeId, highStakes, budget);
         if (r == null) {
             notes.add("Issue #" + issue.issueNo() + ": " + (highStakes ? "high-stakes" : "new-issue")
                     + " writer returned no usable output; left to the partner (write manually).");

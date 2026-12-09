@@ -129,7 +129,8 @@ public class HighStakesDraftingAgent {
         }
 
         try {
-            String userPrompt = objectMapper.writeValueAsString(payload);
+            String userPrompt = WriterCall.withPartnerInstructions(objectMapper.writeValueAsString(payload),
+                    input != null ? input.partnerInstructions() : null);
             LlmProvider llmProvider = llmFactory.getLlmForAgent("high_stakes");
             // a second failure keeps the code-built sections 01/03
             return WriterCall.run(llmProvider, apiUsageLogService, properties, "high_stakes",

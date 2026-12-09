@@ -110,6 +110,23 @@ public class PartialDraftingAgent {
             boolean highStakes,
             NoticeCallBudget budget
     ) {
+        return generatePartialDrafting(issue, noticeInfo, template, stageName, noticeId, highStakes, budget, null);
+    }
+
+    /**
+     * As above, with the reviewing partner's instructions (already anonymised with the notice) appended to the
+     * prompt, labelled as the partner's instructions; null or blank = none.
+     */
+    public PartialDraftingResult generatePartialDrafting(
+            MatchedIssue issue,
+            MatchedNoticeInfo noticeInfo,
+            ReplyTemplate template,
+            String stageName,
+            UUID noticeId,
+            boolean highStakes,
+            NoticeCallBudget budget,
+            String partnerInstructions
+    ) {
         String agentKey = highStakes ? "high_stakes" : "partial_drafting";
         String label = (highStakes ? "HighStakesDraftingAgent (partial)" : "PartialDraftingAgent") + " issue #" + issue.issueNo();
         String model = properties.getLlm() != null
@@ -140,6 +157,7 @@ public class PartialDraftingAgent {
         } catch (Exception e) {
             userPrompt = userPayload.toString();
         }
+        userPrompt = WriterCall.withPartnerInstructions(userPrompt, partnerInstructions);
 
         try {
             LlmProvider llmProvider = llmFactory.getLlmForAgent(agentKey);

@@ -103,7 +103,33 @@ public class V7DraftPipelineService {
      */
     public record DraftRequest(UUID tenantId, UUID noticeId, UUID draftId, String noticeText, KnownIdentifiers known,
                                String documentType, String noticeSection, String issueDate, String financialYear,
-                               String tone) {}
+                               String tone, String partnerInstructions) {
+        /** A request without partner instructions. */
+        public DraftRequest(UUID tenantId, UUID noticeId, UUID draftId, String noticeText, KnownIdentifiers known,
+                            String documentType, String noticeSection, String issueDate, String financialYear, String tone) {
+            this(tenantId, noticeId, draftId, noticeText, known, documentType, noticeSection, issueDate, financialYear, tone, null);
+        }
+    }
+
+    /**
+     * The notice text and the partner's instructions anonymised in ONE pass (the firm's known identifiers and the
+     * layout pass, one mapping), so a name the partner types gets the same placeholder the notice uses and the run's
+     * privacy guard covers both. {@code instructions} is the anonymised instructions, or null when none were given.
+     */
+    public record PreparedRun(PreparedNotice notice, String instructions) {}
+
+    /** Separates the partner's instructions from the notice text while both are anonymised in one pass. */
+    static final String INSTRUCTIONS_MARKER = "\n\n[instructions from the reviewing partner follow]\n";
+
+    public static PreparedRun prepareWithInstructions(String noticeText, String instructions, KnownIdentifiers known) {
+        if (instructions == null || instructions.isBlank()) return new PreparedRun(prepare(noticeText, known), null);
+        PreparedNotice both = prepare((noticeText != null ? noticeText : "") + INSTRUCTIONS_MARKER + instructions.strip(), known);
+        String text = both.text();
+        int at = text.lastIndexOf(INSTRUCTIONS_MARKER);
+        String noticePart = at >= 0 ? text.substring(0, at) : text;
+        String instructionPart = at >= 0 ? text.substring(at + INSTRUCTIONS_MARKER.length()) : null;
+        return new PreparedRun(new PreparedNotice(noticePart, both.map(), both.residual(), both.privacy()), instructionPart);
+    }
 
     /** The text every model call sees, the mapping back to the real values and the anonymiser's self-check. */
     public record PreparedNotice(String text, AnonymisationMap map, NoticeAnonymiser.Residual residual,
@@ -179,6 +205,11 @@ public class V7DraftPipelineService {
 
     /** The pipeline input: every identifying field is the placeholder the anonymised text uses, or absent. */
     static DraftingInput input(DraftRequest r, PreparedNotice n) {
+        return input(r, n, null);
+    }
+
+    /** As {@link #input(DraftRequest, PreparedNotice)} with the partner's ANONYMISED instructions for the writers. */
+    static DraftingInput input(DraftRequest r, PreparedNotice n, String anonymisedInstructions) {
         String clientName = placeholderOfKind(n.map(), AnonymisationMap.KIND_TAXPAYER_NAME, r.known(), null);
         String gstin = placeholderOfKind(n.map(), AnonymisationMap.KIND_GSTIN, r.known(), 15);
         String state = gstin != null ? GstStateCodes.nameForGstin(gstin).orElse(null) : null;
@@ -188,7 +219,7 @@ public class V7DraftPipelineService {
         if (r.documentType() != null) notice.put("document_type", r.documentType());
         if (r.issueDate() != null) notice.put("issue_date", r.issueDate());
         if (r.noticeSection() != null) notice.put("section", r.noticeSection());
-        return new DraftingInput(r.noticeId(), r.tone() != null ? r.tone() : "formal", null, clientName, null, null, "Regular",
+        return new DraftingInput(r.noticeId(), r.tone() != null ? r.tone() : "formal", anonymisedInstructions, clientName, null, null, "Regular",
                 gstin, state, "CGST Act", r.financialYear(), null, notice, Map.of(), n.text(), List.of(), List.of(),
                 List.of(), List.of(), List.of(), List.of(), null, null);
     }
@@ -224,9 +255,10 @@ public class V7DraftPipelineService {
             throw new DraftRunFailedException("The notice has no text to draft from: run text extraction (OCR) on the notice first.",
                     BigDecimal.ZERO, null);
         }
-        PreparedNotice n = prepare(r.noticeText(), r.known());
-        log.info("draft_run notice_id={} draft_id={} text_chars={} {}", r.noticeId(), r.draftId(), r.noticeText().length(),
-                n.privacyLine());
+        PreparedRun prepared = prepareWithInstructions(r.noticeText(), r.partnerInstructions(), r.known());
+        PreparedNotice n = prepared.notice();
+        log.info("draft_run notice_id={} draft_id={} text_chars={} partner_instructions_chars={} {}", r.noticeId(), r.draftId(),
+                r.noticeText().length(), prepared.instructions() != null ? prepared.instructions().length() : 0, n.privacyLine());
         if (n.residualCount() > 0) {
             List<String> untrusted = untrustedProviders();
             if (!untrusted.isEmpty()) {
@@ -239,7 +271,7 @@ public class V7DraftPipelineService {
         NoticeCallBudget budget = guard.budget(properties, usage);
         DraftingPipelineResult result;
         try (DraftRunContext ignored = DraftRunContext.open(r.tenantId(), r.draftId(), guard, n.privacy())) {
-            result = pipeline.runPipeline(input(r, n), r.tenantId(), r.noticeId(), budget, true);
+            result = pipeline.runPipeline(input(r, n, prepared.instructions()), r.tenantId(), r.noticeId(), budget, true);
         } catch (CostCapExceededException e) {
             throw failed("Stopped at the per-draft cost cap of INR " + guard.maxCostInr().toPlainString()
                     + " before the next call (" + e.getMessage() + "). Spent so far: INR "
