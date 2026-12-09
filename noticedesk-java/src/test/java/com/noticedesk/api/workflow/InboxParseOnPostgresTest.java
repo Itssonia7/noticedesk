@@ -209,6 +209,41 @@ class InboxParseOnPostgresTest {
     }
 
     @Test
+    void theInlinePathAfterOcrParsesOnceAndTheWorkerDoesNotParseAgain() throws Exception {
+        // an upload row before OCR, then the controller's background step: OCR, then parse + route inline
+        UUID inbox = pg.inTenant(tenant, () -> pg.jdbc.queryForObject("""
+                INSERT INTO documents_inbox (tenant_id, original_filename, file_hash, file_size_bytes, s3_key, ingest_channel)
+                VALUES (:t, 'notice.pdf', :h, 100, 'k', 'web_upload') RETURNING inbox_id""",
+                Map.of("t", tenant, "h", "b".repeat(64)), UUID.class));
+        com.noticedesk.api.service.ocr.OcrFactory ocr = org.mockito.Mockito.mock(com.noticedesk.api.service.ocr.OcrFactory.class);
+        org.mockito.Mockito.when(ocr.getPrimaryProvider()).thenReturn(new com.noticedesk.api.service.ocr.OcrProvider() {
+            public String getName() { return "local"; }
+            public com.noticedesk.api.service.ocr.OcrResult process(byte[] b, String f, String m) {
+                return new com.noticedesk.api.service.ocr.OcrResult("FORM GST ASMT-10 GSTIN " + GSTIN + " synthetic text", 1, "local");
+            }
+        });
+        ObjectMapper om = new ObjectMapper();
+        com.noticedesk.api.controller.DocumentController controller = new com.noticedesk.api.controller.DocumentController(
+                pg.jdbc, new com.noticedesk.api.config.AppProperties(), null, ocr, new ParseAndRouteWorkflow(service),
+                new AuditService(pg.jdbc, om), pg.tx);
+
+        com.noticedesk.api.security.TenantContextHolder.set(new com.noticedesk.api.security.AuthClaims(null, tenant.toString(), null));
+        try {
+            controller.processOcrAndWorkflow(inbox, tenant.toString(), new byte[]{1}, "notice.pdf", "application/pdf");
+        } finally {
+            com.noticedesk.api.security.TenantContextHolder.clear();
+        }
+        assertEquals(1, parseCalls.get(), "the inline parse ran (it used to find no row: parse_route.inbox_missing)");
+        assertEquals("routed", inboxRow(inbox).get("routing_status"));
+
+        InboxProcessingWorker worker = new InboxProcessingWorker(pg.jdbc, service);
+        worker.processPendingDocuments();
+        worker.processPendingDocuments();
+        assertEquals(1, parseCalls.get(), "the worker finds nothing left to parse");
+        assertEquals(1, count("SELECT COUNT(*)::int FROM notices WHERE source_inbox_id = :id", Map.of("id", inbox)));
+    }
+
+    @Test
     void theOldEvidenceInsertViolatesTheForeignKey() {
         // documents the root cause: an inbox id is not a documents id
         UUID inbox = insertOcrDoneInboxRow();
