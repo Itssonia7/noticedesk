@@ -128,6 +128,8 @@ class GeminiNewIssueWriterTest {
         props.getLlm().getAnthropic().setApiKey("test-anthropic-key");
         props.getLlm().getGemini().setApiKey("test-gemini-key");
         props.getLlm().setModelMatching("claude-sonnet-5-5");
+        // a v7 writer needs its own model (no fall-back to ANTHROPIC_MODEL); routing is what this test checks
+        props.getLlm().setModelHighStakes("claude-opus-5-5");
         LlmFactory real = new LlmFactory(props);
 
         LlmProvider writer = real.getLlmForAgent("new_issue");
