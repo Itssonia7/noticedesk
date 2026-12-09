@@ -47,11 +47,34 @@ public class LlmFactory {
                 throw new LlmException("LLM_MODEL_MATCHING environment variable or noticedesk.llm.model-matching property is empty");
             }
         }
+        String writerSetting = writerModelSetting(agentName);
+        if (writerSetting != null && providerName != null && !"stub".equals(providerName) && !"gemini".equals(providerName)) {
+            String configured = switch (agentName) {
+                case "new_issue" -> properties.getLlm().getModelNewIssue();
+                case "high_stakes" -> properties.getLlm().getModelHighStakes();
+                default -> properties.getLlm().getModelPartialDrafting();
+            };
+            if (configured == null || configured.isBlank()) {
+                // never a silent fall-back to ANTHROPIC_MODEL for a v7 writer
+                throw new LlmException(writerSetting + " environment variable is empty: the " + agentName
+                        + " writer has no model; no call was made");
+            }
+        }
         String model = properties.modelForAgent(agentName, providerName);
         if ("matching".equals(agentName) && (model == null || model.isBlank())) {
             throw new LlmException("LLM_MODEL_MATCHING environment variable or noticedesk.llm.model-matching property is empty");
         }
         return getOrCreate(providerName, model);
+    }
+
+    /** The setting that names a v7 writer's model, or null for any other agent. */
+    static String writerModelSetting(String agentName) {
+        return switch (agentName != null ? agentName : "") {
+            case "partial_drafting", AppProperties.Llm.TEMPLATE_VARIABLES -> "LLM_MODEL_PARTIAL_DRAFTING";
+            case "new_issue" -> "LLM_MODEL_NEW_ISSUE";
+            case "high_stakes" -> "LLM_MODEL_HIGH_STAKES";
+            default -> null;
+        };
     }
 
     /**
