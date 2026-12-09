@@ -2,7 +2,8 @@
 
 import type { InboxItem } from "@noticedesk/shared/inbox";
 import { Plus } from "lucide-react";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 
 import { InboxRow } from "@/components/inbox/inbox-row";
 import { OcrSidePanel } from "@/components/inbox/ocr-side-panel";
@@ -10,10 +11,30 @@ import { UploadDropzone } from "@/components/inbox/upload-dropzone";
 import { Button } from "@/components/ui/button";
 import { useInboxPoll } from "@/lib/hooks/use-inbox-poll";
 
+// useSearchParams needs a Suspense boundary in the App Router.
 export default function InboxPage() {
+  return (
+    <Suspense fallback={null}>
+      <InboxPageContent />
+    </Suspense>
+  );
+}
+
+function InboxPageContent() {
   const { data, loading, error, refresh } = useInboxPoll();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [viewing, setViewing] = useState<InboxItem | null>(null);
+  const params = useSearchParams();
+  const router = useRouter();
+
+  // The sidebar's "Upload notice" links to /inbox?upload=1: open the upload
+  // dialog, then drop the parameter so a reload or "back" does not reopen it.
+  useEffect(() => {
+    if (params.get("upload") === "1") {
+      setUploadOpen(true);
+      router.replace("/inbox");
+    }
+  }, [params, router]);
 
   const items = data?.items ?? [];
   // Rejected and already-routed rows are listed but not "awaiting review".
