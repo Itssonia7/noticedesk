@@ -83,7 +83,7 @@ cd apps/web && npm run build && npm run start                                   
 
 In the backend log, before anything else:
 
-- `private seed: ...` lines with the rows loaded per table, then `Started NoticedeskApiApplication`;
+- `private seed loaded: N issue card(s), N reply template(s), N stage template(s)`, then `Started NoticedeskApiApplication`;
 - **no** `draft_preflight:` warning. One means a model setting is missing or unpriced, OCR is the stub, or similar:
   fix it and restart. (The same check refuses the draft at zero cost.)
 
