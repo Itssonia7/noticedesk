@@ -24,9 +24,11 @@ The backend is **`noticedesk-java`** (Spring Boot, port `9090`). Its Flyway migr
 (`noticedesk-java/src/main/resources/db/migration/`) are the schema's source of truth. The former Python backend was
 removed; see [`docs/python-backend-removal.md`](docs/python-backend-removal.md).
 
-> **Do not use the website with real client notices yet.** The draft button runs the one-shot drafting path, not the
-> v7 pipeline (issue matching, templates, citation checks), and on that server path client details (names, PAN,
-> GSTIN, notice text) are sent to the model without being hidden. Use synthetic notices only.
+> **Use synthetic notices only until the paid live test in [`docs/website-live-test.md`](docs/website-live-test.md)
+> has passed.** The website's draft button runs the v7 pipeline (anonymised notice text, issue matching, templates,
+> citation checks, per-draft cost cap) in the background. One known limit stays: at upload the client is not yet
+> known, so the parse call can carry the taxpayer's and officer's names as printed on the notice (the file name is
+> never sent); see the runbook.
 
 ## Identity model (non-negotiable)
 
@@ -41,7 +43,7 @@ See `docs/adr/0001-pan-centric-identity-model.md`.
 
 ## Prerequisites
 
-- **PostgreSQL 16+** running locally
+- **PostgreSQL 16+** with **pgvector** running locally
 - **Node.js 18+** and `npm`
 - **Java 21 + Maven**
 
@@ -49,28 +51,39 @@ See `docs/adr/0001-pan-centric-identity-model.md`.
 
 ## 1. Database setup
 
-Create the dev database and app role once:
+PostgreSQL 16 with the **pgvector** extension. The backend connects as a non-superuser role (`noticedesk_app`, so
+row-level security applies); the extensions need a superuser, so they are created once by hand before the first
+start. On a fresh Ubuntu machine:
 
 ```bash
-createdb noticedesk_dev
-psql noticedesk_dev -c "CREATE USER noticedesk_app WITH PASSWORD 'noticedesk_app';"
-psql noticedesk_dev -c "GRANT ALL PRIVILEGES ON DATABASE noticedesk_dev TO noticedesk_app;"
-psql noticedesk_dev -c "GRANT ALL ON SCHEMA public TO noticedesk_app;"
+sudo apt install -y postgresql-16 postgresql-16-pgvector      # or the PGDG packages on older releases
+sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE noticedesk_app LOGIN PASSWORD 'noticedesk_app';   -- dev password; use your own outside development
+CREATE DATABASE noticedesk_dev OWNER noticedesk_app;
+\c noticedesk_dev
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS citext;
+SQL
 ```
 
-Flyway applies the migrations automatically when the backend starts (step 2). If you hit a broken migration state
-from a previous run, drop and recreate the DB first:
+On macOS (Homebrew `postgresql@16` + `pgvector`) run the same SQL with `psql postgres` as your own user, which is
+the superuser there.
+
+Flyway applies the migrations when the backend starts (step 2), as `noticedesk_app`. To start again from an empty
+database, drop it and repeat the block above (the role already exists, so skip `CREATE ROLE`):
 
 ```bash
-psql postgres -c "DROP DATABASE IF EXISTS noticedesk_dev;"
-psql postgres -c "CREATE DATABASE noticedesk_dev;"
-psql noticedesk_dev -c "GRANT ALL ON SCHEMA public TO noticedesk_app;"
+sudo -u postgres psql -c "DROP DATABASE IF EXISTS noticedesk_dev;"
 ```
 
-Then load demo data after the backend has started once:
+A database migrated before the V13 migration file was edited fails Flyway's checksum validation at startup
+("Migration checksum mismatch for migration version 13"): drop and recreate it as above. There is no automatic repair.
+
+Then load demo data after the backend has started once (optional):
 
 ```bash
-psql noticedesk_dev -f seed_demo.sql
+sudo -u postgres psql noticedesk_dev -f seed_demo.sql
 ```
 
 ---
@@ -79,7 +92,9 @@ psql noticedesk_dev -f seed_demo.sql
 
 ```bash
 cd noticedesk-java
-export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS; must be Java 21, not 25
+# Java 21 (not 25):
+#   Ubuntu: sudo apt install -y openjdk-21-jdk maven && export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+#   macOS:  export JAVA_HOME=$(/usr/libexec/java_home -v 21)
 mvn spring-boot:run
 ```
 
@@ -87,7 +102,10 @@ Flyway applies all migrations automatically on startup. Health check: `GET http:
 
 Config is in `noticedesk-java/src/main/resources/application.yml`; every setting can be overridden by an environment
 variable (`DATABASE_URL`, `ANTHROPIC_API_KEY`, ...; names in [`noticedesk-java/.env.example`](noticedesk-java/.env.example)).
-All providers default to stubs, so no API keys are needed to run locally.
+The AI provider defaults to the stub (`LLM_PROVIDER_PRIMARY=stub`: canned answers, nothing billed, the draft's partner
+note says it is stub output) and OCR to `local` (the PDF's own text, or tesseract for a scan), so no API keys are
+needed to run locally. For a free rehearsal of the whole website flow add `SPRING_PROFILES_ACTIVE=dev` and
+`ALLOW_DRAFT_CARDS=true` (loads 20 development issue cards, not CA reviewed).
 
 Run tests: `make java-test` (or `cd noticedesk-java && mvn -q test`).
 

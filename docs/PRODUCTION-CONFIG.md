@@ -12,8 +12,8 @@ vars to set, **(3)** code changes if any, **(4)** how to verify.
 > | Mock today | Flip with |
 > |---|---|
 > | LLM stub | `LLM_PROVIDER_PRIMARY=anthropic` + `ANTHROPIC_API_KEY=…` |
-> | OCR stub | `OCR_PROVIDER_PRIMARY=google_doc_ai` + the four GOOGLE_DOC_AI_* vars + `GOOGLE_APPLICATION_CREDENTIALS=/path/to/sa.json` |
-> | Citation stub | `CITATION_PROVIDER=indiankanoon` + `INDIANKANOON_API_TOKEN=…` |
+> | OCR | `OCR_PROVIDER_PRIMARY=local` is the default (the PDF's text layer, tesseract for a scan; nothing sent anywhere). `google_doc_ai` / `azure_doc_intel` are not implemented in the Java backend: an upload's OCR fails with that reason. `stub` is refused whenever a real AI provider is configured |
+> | Citation checks (v7 draft) | `INDIANKANOON_API_TOKEN=…` only (`CITATION_PROVIDER` is not read by the v7 path) |
 > | Sign-in (Java backend) | `ENVIRONMENT=production` + `AUTH_SESSION_SECRET=…` (32+ random bytes) + `ALLOWED_ORIGINS=…` + first admin via `BOOTSTRAP_ADMIN_*` (README "Sign-in") |
 > | Local storage | `STORAGE_BACKEND=s3` + `S3_DOCUMENTS_BUCKET=…` + AWS creds |
 > | Inline workflow | `WORKFLOW_BACKEND=temporal` + Temporal cluster reachable |
@@ -24,7 +24,15 @@ vars to set, **(3)** code changes if any, **(4)** how to verify.
 
 ## 1. LLM provider (drafting + parsing) — Anthropic
 
-Used by: `app/agents/document_parsing.py`, `app/agents/drafting.py`.
+Used by: `DocumentParsingAgent` (the parse at upload) and the v7 draft pipeline (`V7DraftPipelineService`: issue
+matching, the writers) in `noticedesk-java`. Every model a v7 run could use must be set and priced
+(`LLM_MODEL_MATCHING`, `LLM_MODEL_PARTIAL_DRAFTING`, `LLM_MODEL_NEW_ISSUE`, `LLM_MODEL_HIGH_STAKES` when high-stakes is
+on, `LLM_MODEL_SHORTLIST` or the matching model): the draft is refused at zero cost with one message listing what is
+missing. There is no fall-back to `ANTHROPIC_MODEL` for these.
+
+The website's **Triage** button always uses the **Gemini** provider (`GEMINI_API_KEY` / `GEMINI_MODEL`), whatever
+`LLM_PROVIDER_PRIMARY` and `LLM_PROVIDER_TRIAGE` say; without a Gemini key it answers that triage could not run.
+(`LLM_PROVIDER_TRIAGE` applies to the PDF runner's triage below, not to the website button.)
 
 ### 1.1 Provision
 
@@ -66,8 +74,11 @@ The demo banner LLM chip flips to `Claude · claude-opus-4-7`.
 
 ## 2. OCR — Google Document AI primary, Azure Document Intelligence fallback
 
-Used by: `app/agents/document_parsing.py` (downstream of OCR), the OCR
-workflow.
+Used by: the website's upload (`DocumentController`: OCR, then the parse) and the matter documents upload.
+
+> In the Java backend only `local`, `gemini` and `stub` exist. The Google Document AI / Azure steps below are the
+> plan for a cloud OCR provider; until a client is written, `OCR_PROVIDER_PRIMARY=google_doc_ai` / `azure_doc_intel`
+> makes every upload's OCR fail with "not implemented" (never a silent stub). Keep `OCR_PROVIDER_PRIMARY=local`.
 
 ### 2.1 Provision Google Document AI
 
@@ -179,7 +190,8 @@ cp ~/Downloads/<the notice>.pdf "$PRIVATE_SEED_DIR/pdf/scn-001.pdf"   # neutral 
 cd noticedesk && git config core.hooksPath .githooks
 
 # --- every run ------------------------------------------------------------------------------------
-cd noticedesk && git fetch origin feature/v7-drafting && git checkout feature/v7-drafting && git pull --ff-only
+BRANCH=base/pre-live-fixes   # the branch with the current Java backend (main once it is merged)
+cd noticedesk && git fetch origin "$BRANCH" && git checkout "$BRANCH" && git pull --ff-only
 export LIVE_EXPECTED_COMMIT=$(git rev-parse --short HEAD)     # the runner refuses stale code (paste the sha from PROGRESS.md to pin one)
 cd noticedesk-java && mvn -q -DskipTests package              # first run downloads PDFBox; later runs can add -o
 
@@ -221,7 +233,9 @@ the saved files.
 
 ## 3. Citation verification — IndianKanoon
 
-Used by: `app/agents/citation_verification.py`.
+Used by: `CitationVerificationAgent.verifyAiCitations` in the v7 draft run. The v7 path reads only
+`INDIANKANOON_API_TOKEN` (empty = every citation stays NOT_CHECKED, a block flag); `CITATION_PROVIDER` below is read
+only by the legacy one-shot path (`DRAFTING_LEGACY_ONE_SHOT=true`).
 
 ### 3.1 Provision
 
@@ -381,12 +395,11 @@ A Temporal dispatcher and worker must be written for the Java backend
 
 ### 6.4 Frontend change
 
-When workflows go async, `POST /v1/notices/{id}/draft` returns immediately
-with `{draft_id: null, workflow_run_id: "…"}` rather than blocking. Add:
-- `GET /v1/drafts/progress?workflow_run_id=…` — polls Temporal for status
-- Frontend `DraftTab` polls every 2s until `state == "completed"`
-
-This is ~2-3 hours of work on top of having Temporal running.
+Already done without Temporal: `POST /v1/notices/{id}/draft` answers 202 with `draft_id` and `status: generating`
+and the run continues on a background executor in the backend; the website polls `GET /v1/drafts/{id}/status`
+every 5 s until `draft` or `failed` (the reason is stored on the row). One run in progress per notice is enforced by
+a unique index (a second click answers 409), and a run cut off by a restart is marked failed at startup. A Temporal
+worker would replace the in-process executor only (retries, a run surviving a restart).
 
 ### 6.5 Verify
 
@@ -406,7 +419,7 @@ you'll add this UI bit alongside the polling change).
 
 ## 7. Email inbound — Amazon SES
 
-Used by: `app/routes/email.py` — partners forward GST/IT department
+Used by: `EmailController` (`POST /v1/email/inbound`) — partners forward GST/IT department
 emails to `notices+<firm-slug>@<your-domain>`.
 
 ### 7.1 Provision
@@ -467,8 +480,8 @@ it lands in the Sentry UI within 60s.
 
 ## 9. Frontend — production domain
 
-- Set `NEXT_PUBLIC_API_BASE_URL=https://api.noticedesk.in` in
-  `apps/web/.env.production`.
+- Set `NEXT_PUBLIC_API_BASE_URL=https://api.noticedesk.in` in a new
+  `apps/web/.env.production` (start from `apps/web/.env.example`).
 - Domain + TLS — Cloudflare in front of the load balancer.
 - Hide the demo banner — it auto-hides when `ENVIRONMENT != development`
   AND every provider is real (see `apps/web/components/shell/demo-banner.tsx`).
