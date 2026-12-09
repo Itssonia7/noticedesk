@@ -76,7 +76,7 @@ public class DocumentController {
 
         log.info("Document uploaded: inbox_id={} filename={} tenant={}", inboxId, filename, tenantId);
 
-        CompletableFuture.runAsync(() -> {
+        CompletableFuture.runAsync(withAppClassLoader(() -> {
             try {
                 TenantContextHolder.set(new AuthClaims(null, tenantId, null));
                 processOcrAndWorkflow(inboxId, tenantId, bytes, filename, contentType);
@@ -85,7 +85,7 @@ public class DocumentController {
             } finally {
                 TenantContextHolder.clear();
             }
-        });
+        }));
 
         return Map.of(
                 "inbox_id", inboxId,
@@ -94,6 +94,25 @@ public class DocumentController {
                 "file_hash", fileHash,
                 "file_size_bytes", file.getSize(),
                 "status", "uploaded");
+    }
+
+    /**
+     * {@code work} with the application's class loader as the thread's context class loader while it runs. The
+     * background OCR / parse runs on the common ForkJoin pool, whose threads use the system class loader: in the
+     * packaged jar that loader cannot see the application's classpath files (the parse prompt was "not found").
+     */
+    static Runnable withAppClassLoader(Runnable work) {
+        ClassLoader app = DocumentController.class.getClassLoader();
+        return () -> {
+            Thread t = Thread.currentThread();
+            ClassLoader before = t.getContextClassLoader();
+            t.setContextClassLoader(app);
+            try {
+                work.run();
+            } finally {
+                t.setContextClassLoader(before);
+            }
+        };
     }
 
     /**
@@ -205,7 +224,7 @@ public class DocumentController {
         auditService.emit(tenantId, userId, "ocr.retried", "documents_inbox", id.toString(),
                 null, Map.of("ocr_status", "pending"), null);
 
-        retryExecutor.execute(() -> {
+        retryExecutor.execute(withAppClassLoader(() -> {
             try {
                 TenantContextHolder.set(new AuthClaims(null, tenantId, null));
                 if (!claimPendingOcr(tenantId, id)) {
@@ -226,7 +245,7 @@ public class DocumentController {
             } finally {
                 TenantContextHolder.clear();
             }
-        });
+        }));
 
         log.info("OCR retry scheduled: inbox_id={} tenant={}", id, tenantId);
         Map<String, Object> out = new HashMap<>();

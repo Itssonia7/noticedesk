@@ -729,7 +729,7 @@ public class DraftingAgent {
     private String[] loadPromptTemplate() {
         String path = "prompts/" + PROMPT_VERSION + ".md";
         try {
-            String text = new ClassPathResource(path)
+            String text = new ClassPathResource(path, DraftingAgent.class.getClassLoader())
                     .getContentAsString(StandardCharsets.UTF_8);
             int split = text.indexOf("## User prompt template");
             if (split < 0) {

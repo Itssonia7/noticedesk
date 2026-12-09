@@ -237,7 +237,7 @@ public class StubLlmProvider implements LlmProvider {
 
     private static String loadClasspathResource(String path) {
         try {
-            ClassPathResource resource = new ClassPathResource(path);
+            ClassPathResource resource = new ClassPathResource(path, StubLlmProvider.class.getClassLoader());
             if (resource.exists()) {
                 return resource.getContentAsString(StandardCharsets.UTF_8);
             }

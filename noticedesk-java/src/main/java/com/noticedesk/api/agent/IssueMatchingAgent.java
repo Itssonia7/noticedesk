@@ -919,7 +919,7 @@ public class IssueMatchingAgent {
 
     private String loadPromptTemplate() {
         try {
-            ClassPathResource resource = new ClassPathResource("prompts/" + PROMPT_FILE + ".md");
+            ClassPathResource resource = new ClassPathResource("prompts/" + PROMPT_FILE + ".md", IssueMatchingAgent.class.getClassLoader());
             try (InputStream is = resource.getInputStream()) {
                 return new String(is.readAllBytes(), StandardCharsets.UTF_8);
             }

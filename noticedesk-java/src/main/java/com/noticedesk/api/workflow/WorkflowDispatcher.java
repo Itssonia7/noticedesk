@@ -253,7 +253,7 @@ public class WorkflowDispatcher {
 
     private String loadSystemPrompt() {
         try {
-            ClassPathResource res = new ClassPathResource("prompts/drafting_v1.md");
+            ClassPathResource res = new ClassPathResource("prompts/drafting_v1.md", WorkflowDispatcher.class.getClassLoader());
             if (res.exists()) {
                 String md = res.getContentAsString(StandardCharsets.UTF_8);
                 return extractFenced(md.split("## System prompt", 2)[1]);

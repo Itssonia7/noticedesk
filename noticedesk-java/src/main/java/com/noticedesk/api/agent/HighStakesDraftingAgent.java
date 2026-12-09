@@ -176,7 +176,7 @@ public class HighStakesDraftingAgent {
 
     private String loadPrompt() {
         try {
-            ClassPathResource res = new ClassPathResource("prompts/" + PROMPT_VERSION + ".md");
+            ClassPathResource res = new ClassPathResource("prompts/" + PROMPT_VERSION + ".md", HighStakesDraftingAgent.class.getClassLoader());
             try (InputStream is = res.getInputStream()) {
                 return new String(is.readAllBytes(), StandardCharsets.UTF_8);
             }

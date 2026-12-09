@@ -308,7 +308,7 @@ public class TemplateVariableAgent {
 
     private String loadPrompt() {
         try {
-            ClassPathResource res = new ClassPathResource("prompts/" + PROMPT_VERSION + ".md");
+            ClassPathResource res = new ClassPathResource("prompts/" + PROMPT_VERSION + ".md", TemplateVariableAgent.class.getClassLoader());
             try (InputStream is = res.getInputStream()) {
                 return new String(is.readAllBytes(), StandardCharsets.UTF_8);
             }

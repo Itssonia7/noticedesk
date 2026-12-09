@@ -347,7 +347,7 @@ public class DocumentParsingAgent {
     private String[] loadPrompt(String version) {
         String path = "prompts/document_parsing_" + version + ".md";
         try {
-            String text = new ClassPathResource(path)
+            String text = new ClassPathResource(path, DocumentParsingAgent.class.getClassLoader())
                     .getContentAsString(StandardCharsets.UTF_8);
             String system = extractBlock(text, "## System prompt");
             String user = extractBlock(text, "## User prompt template");

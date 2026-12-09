@@ -202,7 +202,7 @@ public class NoticeTriageAgent {
 
     private String loadSystemPrompt() {
         try {
-            ClassPathResource res = new ClassPathResource("prompts/notice_triage_v1.md");
+            ClassPathResource res = new ClassPathResource("prompts/notice_triage_v1.md", NoticeTriageAgent.class.getClassLoader());
             if (res.exists()) {
                 String md = res.getContentAsString(StandardCharsets.UTF_8);
                 String[] parts = md.split("## System prompt", 2);

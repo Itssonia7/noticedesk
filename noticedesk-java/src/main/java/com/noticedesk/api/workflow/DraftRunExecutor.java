@@ -41,6 +41,8 @@ public class DraftRunExecutor implements DisposableBean {
         this.pool = new ThreadPoolExecutor(THREADS, THREADS, 60, TimeUnit.SECONDS, new ArrayBlockingQueue<>(QUEUE), r -> {
             Thread t = new Thread(r, "draft-run-" + n.incrementAndGet());
             t.setDaemon(true);
+            // the application's class loader (prompt files are classpath resources of the packaged jar)
+            t.setContextClassLoader(DraftRunExecutor.class.getClassLoader());
             return t;
         });
         this.executor = pool;

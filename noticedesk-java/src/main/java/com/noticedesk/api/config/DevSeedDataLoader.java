@@ -33,7 +33,7 @@ public class DevSeedDataLoader implements CommandLineRunner {
         // issue cards, then the reply / stage templates that reference them
         for (String path : new String[]{"seeds/dev/seed_issue_cards_dev.sql", "seeds/dev/seed_reply_and_stage_templates_dev.sql"}) {
             File seedFile = new File(path);
-            Resource resource = seedFile.exists() ? new FileSystemResource(seedFile) : new ClassPathResource(path);
+            Resource resource = seedFile.exists() ? new FileSystemResource(seedFile) : new ClassPathResource(path, DevSeedDataLoader.class.getClassLoader());
             if (resource.exists()) {
                 try (Connection conn = dataSource.getConnection()) {
                     ScriptUtils.executeSqlScript(conn, resource);
