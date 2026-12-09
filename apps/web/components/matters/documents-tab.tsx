@@ -54,7 +54,7 @@ export function DocumentsTab({ data }: Props) {
   const load = useCallback(async () => {
     try {
       const res = await fetchMatterDocuments(matterId);
-      setDocs(res.documents);
+      setDocs(Array.isArray(res?.documents) ? res.documents : []);
     } catch (e: unknown) {
       toast(e instanceof Error ? e.message : "failed to load documents", "error");
     } finally {

@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Set;
@@ -124,9 +125,13 @@ public class MatterDocumentController {
 
     // ---- GET /v1/matters/{matter_id}/documents ----
 
+    /**
+     * The matter's documents as {@code {documents: [...], total}} (the shape of the other list routes, e.g. drafts),
+     * oldest first; deleted documents are left out. An unknown or other firm's matter is a 404.
+     */
     @GetMapping("/matters/{matter_id}/documents")
     @Transactional
-    public List<Map<String, Object>> listDocuments(@PathVariable UUID matter_id) {
+    public Map<String, Object> listDocuments(@PathVariable UUID matter_id) {
         String tenantId = TenantContextHolder.getTenantId();
 
         jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
@@ -140,15 +145,29 @@ public class MatterDocumentController {
             throw new NotFoundException("Matter not found: " + matter_id);
         }
 
-        List<Map<String, Object>> documents = jdbc.queryForList(
+        List<Map<String, Object>> rows = jdbc.queryForList(
                 """
-                SELECT document_id, filename, document_type, mime_type, size_bytes, lifecycle_stage,
-                       LEFT(COALESCE(extracted_text,''), 200) AS excerpt, uploaded_at
-                FROM documents WHERE matter_id = :mid ORDER BY uploaded_at ASC
+                SELECT d.document_id, d.filename, d.document_type, d.mime_type, d.size_bytes, d.lifecycle_stage,
+                       LEFT(COALESCE(d.extracted_text,''), 200) AS excerpt, d.uploaded_at,
+                       u.name AS uploaded_by_name
+                FROM documents d
+                LEFT JOIN users u ON u.user_id = d.uploaded_by_user_id
+                WHERE d.matter_id = :mid AND d.deleted_at IS NULL
+                ORDER BY d.uploaded_at ASC
                 """,
                 Map.of("mid", matter_id));
 
-        return documents.stream().map(HashMap::new).map(m -> (Map<String, Object>) m).toList();
+        List<Map<String, Object>> documents = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            Map<String, Object> d = new HashMap<>(r);
+            d.put("document_id", String.valueOf(r.get("document_id")));
+            d.put("uploaded_at", r.get("uploaded_at") != null ? r.get("uploaded_at").toString() : null);
+            documents.add(d);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("documents", documents);
+        out.put("total", documents.size());
+        return out;
     }
 
     // ---- PATCH /v1/documents/{id} ----
