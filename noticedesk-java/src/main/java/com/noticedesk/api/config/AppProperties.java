@@ -343,7 +343,8 @@ public class AppProperties {
 
     @Data
     public static class Ocr {
-        private String providerPrimary = "stub";
+        /** local (default): the PDF text layer, or tesseract for a scan; stub returns canned text (tests only). */
+        private String providerPrimary = "local";
         private String providerFallback;
         private GoogleDocAi googleDocAi = new GoogleDocAi();
         private AzureDocIntel azureDocIntel = new AzureDocIntel();

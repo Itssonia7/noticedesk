@@ -97,8 +97,10 @@ public class MatterDocumentController {
 
         log.info("Matter document uploaded: doc_id={} matter_id={} tenant={}", documentId, matter_id, tenantId);
 
-        // Trigger OCR inline
+        // Trigger OCR inline (never the stub's canned text while a real AI provider could draft from it)
         try {
+            String stubOcr = ocrFactory.stubOcrRefusal();
+            if (stubOcr != null) throw new IllegalStateException(stubOcr);
             String extractedText = ocrFactory.getPrimaryProvider().process(bytes, filename, contentType).text();
 
             jdbc.update(

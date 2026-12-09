@@ -282,10 +282,12 @@ noticedesk:
         cache-read-per-million: 0.0
         cache-write-per-million: 0.0
   ocr:
-    # stub | local | gemini | google_doc_ai | azure_doc_intel. "local" never uses the network: the PDF text layer through
-    # PDFBox, a scanned PDF through the system tesseract command (refused when tesseract is not installed). The PDF
-    # runner (V7PdfPipelineRunnerTest) reads OCR_PROVIDER (default local) instead and anonymises the text before any model.
-    provider-primary: ${OCR_PROVIDER_PRIMARY:stub}
+    # local (default) | gemini | stub. "local" never uses the network: the PDF text layer through PDFBox, a scanned PDF
+    # through the system tesseract command (refused when tesseract is not installed). "stub" returns canned text and is
+    # refused (upload and draft) whenever a real AI provider is configured. google_doc_ai / azure_doc_intel are not
+    # implemented: the upload's OCR fails with that reason (never a silent stub). The PDF runner
+    # (V7PdfPipelineRunnerTest) reads OCR_PROVIDER (default local) instead and anonymises the text before any model.
+    provider-primary: ${OCR_PROVIDER_PRIMARY:local}
     provider-fallback: ${OCR_PROVIDER_FALLBACK:}
     # OCR_PROVIDER_PRIMARY=gemini: the PDF / image is sent inline to this model (GEMINI_API_KEY). The default model is
     # the GEMINI_MODEL default, priced under noticedesk.pricing.models. PRIVACY: the original document cannot be

@@ -3,9 +3,17 @@ package com.noticedesk.api.workflow;
 import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.service.V7ModelPreflight;
 import com.noticedesk.api.service.llm.ApiUsageLogService;
+import com.noticedesk.api.service.ocr.OcrFactory;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * The checks the website's draft run makes before its first model call (registered with {@link V7DraftRunner}). A
@@ -18,18 +26,58 @@ public class DraftPreflightChecks {
     private final V7DraftRunner runner;
     private final AppProperties properties;
     private final ApiUsageLogService usage;
+    private final OcrFactory ocrFactory;
+    private final NamedParameterJdbcTemplate jdbc;
+    private final TransactionTemplate tx;
 
-    public DraftPreflightChecks(V7DraftRunner runner, AppProperties properties, ApiUsageLogService usage) {
+    @Autowired
+    public DraftPreflightChecks(V7DraftRunner runner, AppProperties properties, ApiUsageLogService usage,
+                                OcrFactory ocrFactory, NamedParameterJdbcTemplate jdbc,
+                                @Autowired(required = false) TransactionTemplate tx) {
         this.runner = runner;
         this.properties = properties;
         this.usage = usage;
+        this.ocrFactory = ocrFactory;
+        this.jdbc = jdbc;
+        this.tx = tx;
+    }
+
+    public DraftPreflightChecks(V7DraftRunner runner, AppProperties properties, ApiUsageLogService usage) {
+        this(runner, properties, usage, null, null, null);
     }
 
     @PostConstruct
     void register() {
         // every model the run could use is set and priced (no silent fall-back to ANTHROPIC_MODEL)
         runner.addPreflightCheck(job -> V7ModelPreflight.message(properties, usage));
+        // never draft with a real model on the OCR stub's canned text
+        runner.addPreflightCheck(this::stubOcrProblem);
         String startup = V7ModelPreflight.message(properties, usage);
         if (startup != null) log.warn("draft_preflight: {}", startup);
+        if (ocrFactory != null && ocrFactory.stubOcrRefusal() != null) log.warn("draft_preflight: {}", ocrFactory.stubOcrRefusal());
+    }
+
+    /** The OCR stub configured, or the notice's text produced by it, while a real model provider is configured. */
+    String stubOcrProblem(Map<String, Object> job) {
+        if (!OcrFactory.realLlmConfigured(properties)) return null;
+        if (ocrFactory != null) {
+            String configured = ocrFactory.stubOcrRefusal();
+            if (configured != null) return "The draft was not started. " + configured + " No model call was made (cost INR 0).";
+        }
+        if (jdbc == null || tx == null || job.get("notice_id") == null || job.get("tenant_id") == null) return null;
+        String tenant = String.valueOf(job.get("tenant_id"));
+        List<String> used = tx.execute(s -> {
+            jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)", Map.of("tid", tenant), String.class);
+            return jdbc.queryForList("""
+                    SELECT ib.ocr_provider_used FROM notices n
+                    JOIN documents_inbox ib ON ib.inbox_id = n.source_inbox_id
+                    WHERE n.notice_id = :nid AND n.tenant_id = CAST(:tid AS uuid)
+                    """, Map.of("nid", UUID.fromString(String.valueOf(job.get("notice_id"))), "tid", tenant), String.class);
+        });
+        if (used != null && !used.isEmpty() && "stub".equalsIgnoreCase(String.valueOf(used.get(0)))) {
+            return "The draft was not started: this notice's text came from the OCR stub (canned text, not the notice). "
+                    + "Upload the notice again with OCR_PROVIDER_PRIMARY=local. No model call was made (cost INR 0).";
+        }
+        return null;
     }
 }

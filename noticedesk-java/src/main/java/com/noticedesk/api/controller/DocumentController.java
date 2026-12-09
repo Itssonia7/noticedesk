@@ -53,6 +53,10 @@ public class DocumentController {
 
         String tenantId = TenantContextHolder.getTenantId();
 
+        // canned OCR text with a real model provider would be parsed (and later drafted) as if it were the notice
+        String stubOcr = ocrFactory.stubOcrRefusal();
+        if (stubOcr != null) throw new AppValidationException(stubOcr);
+
         long maxBytes = properties.getStorage().getMaxUploadBytes();
         if (file.getSize() > maxBytes) {
             throw new AppValidationException(
@@ -188,6 +192,8 @@ public class DocumentController {
     public Map<String, Object> retryOcr(@PathVariable UUID id) {
         String tenantId = TenantContextHolder.getTenantId();
         String userId = TenantContextHolder.getUserId();
+        String stubOcr = ocrFactory.stubOcrRefusal();
+        if (stubOcr != null) throw new AppValidationException(stubOcr);
 
         // Committed before the background run starts, so the run sees the row as 'pending'.
         Map<String, Object> row = tx.execute(status -> resetOcrForRetry(tenantId, id));

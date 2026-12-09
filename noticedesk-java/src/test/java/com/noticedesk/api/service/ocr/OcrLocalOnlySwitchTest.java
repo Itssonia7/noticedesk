@@ -29,9 +29,10 @@ class OcrLocalOnlySwitchTest {
     }
 
     @Test
-    void theDefaultIsUnchanged() throws Exception {
+    void theDefaultIsLocal() throws Exception {
+        // application.yml: OCR_PROVIDER_PRIMARY defaults to local (it used to be the stub, which drafted on canned text)
         AppProperties yml = TestAppProperties.fromApplicationYml();
-        assertEquals("stub", yml.getOcr().getProviderPrimary());
-        assertInstanceOf(StubOcrProvider.class, new OcrFactory(yml).getPrimaryProvider());
+        assertEquals("local", yml.getOcr().getProviderPrimary());
+        assertInstanceOf(LocalOcrProvider.class, new OcrFactory(yml).getPrimaryProvider());
     }
 }

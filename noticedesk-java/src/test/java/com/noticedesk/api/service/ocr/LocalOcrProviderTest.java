@@ -140,14 +140,15 @@ class LocalOcrProviderTest {
     }
 
     @Test
-    void factoryBuildsTheLocalProviderAndTheDefaultIsUnchanged() {
+    void factoryBuildsTheLocalProviderAndTheDefaultIsLocal() {
         AppProperties p = new AppProperties();
         p.getOcr().setProviderPrimary("local");
         assertEquals("local", new OcrFactory(p).getPrimaryProvider().getName());
         assertInstanceOf(LocalOcrProvider.class, new OcrFactory(p).getPrimaryProvider());
         p.getOcr().setProviderPrimary(" LOCAL ");
         assertEquals("local", new OcrFactory(p).getPrimaryProvider().getName());
-        assertEquals("stub", new OcrFactory(new AppProperties()).getPrimaryProvider().getName());
+        // the default is local (it used to be the stub, which drafted on canned text)
+        assertEquals("local", new OcrFactory(new AppProperties()).getPrimaryProvider().getName());
     }
 
     @Test
