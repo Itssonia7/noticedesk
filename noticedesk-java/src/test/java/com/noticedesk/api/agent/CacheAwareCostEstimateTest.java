@@ -80,7 +80,7 @@ class CacheAwareCostEstimateTest {
                 "expected INR " + expected + " but was " + actual.setScale(4, RoundingMode.HALF_UP));
     }
 
-    /** Sonnet 5.5: output $10/M, input $2/M, cache write $2.50/M, cache read $0.20/M; INR 88 per USD. */
+    /** Sonnet 5.5: output $10/M, input $2/M, cache write $2.50/M, cache read $0.10/M; INR 88 per USD. */
     @Test
     void prefixIsPricedAsCacheWriteOnTheFirstCall_andCacheReadWithMeasuredTokensOnTheNext() {
         Prompt prompt = Prompt.of(SONNET, "rules\n" + CATALOGUE, "NOTICE TEXT " + "n".repeat(20_000));
@@ -106,10 +106,10 @@ class CacheAwareCostEstimateTest {
         assertEquals("cache_read", second.prefixPricing());
         assertTrue(second.prefixMeasured());
         assertEquals(CATALOGUE_TOKENS, second.prefixTokens());
-        assertInr("1.46", second.prefixInr());                    // 83,000 x $0.20/M x 88 = 1.4608
+        assertInr("0.73", second.prefixInr());                    // 83,000 x $0.10/M x 88 = 0.7304
         assertInr("1.76", second.perCallInr());
         assertInr("10.56", second.outputInr());
-        assertInr("13.78", second.totalInr());
+        assertInr("13.05", second.totalInr());
 
         // a different model has its own cache; a different catalogue is a different prefix
         assertEquals("cache_write", NoticeCallBudget.estimate(pricing, Prompt.of(OPUS, "rules\n" + CATALOGUE, "x"), 100).prefixPricing());
@@ -140,8 +140,8 @@ class CacheAwareCostEstimateTest {
         pricing.promptCache().recordUse(SONNET, prompt.prefixHash(), CATALOGUE_TOKENS);
         Estimate next = NoticeCallBudget.estimate(pricing, prompt, MATCHING_MAX_TOKENS);
         assertEquals("cache_read", next.prefixPricing());
-        assertInr("1.46", next.prefixInr());
-        assertInr("12.02", next.totalInr());
+        assertInr("0.73", next.prefixInr());
+        assertInr("11.29", next.totalInr());
     }
 
     /** A cap of INR 15 refuses the first matching call on the 83k-token catalogue but allows the second. */
@@ -167,14 +167,14 @@ class CacheAwareCostEstimateTest {
         assertInr("19.69", big.spentInr());
 
         // the next notice under the INR 15 cap: catalogue priced at cache-read with the measured 83,000 tokens
-        // (1.46) + output 10.56 (max_tokens 12000 from application.yml) + the notice text at the input price: allowed, call made
+        // (0.73) + output 10.56 (max_tokens 12000 from application.yml) + the notice text at the input price: allowed, call made
         NoticeCallBudget second = new NoticeCallBudget(Integer.MAX_VALUE, inr("15"), pricing);
         MatchingResult r3 = matcher.matchNoticeWithOcrText("synthetic notice text", "scn_73", UUID.randomUUID(), UUID.randomUUID(), second);
         assertFalse(r3.flags().contains(IssueMatchingAgent.FLAG_COST_CAP), r3.flags().toString());
         assertEquals(0, second.budgetRefusals());
         Mockito.verify(llm, Mockito.times(2)).generateWithEffort(Mockito.any(), Mockito.any(), Mockito.eq(SONNET), Mockito.eq(MATCHING_MAX_TOKENS), Mockito.any(), Mockito.anyBoolean());
-        // recorded spend of a cache-read call: 600 x $2 + 1,500 x $10 + 83,000 x $0.20 per M = $0.0328 x 88
-        assertInr("2.89", second.spentInr());
+        // recorded spend of a cache-read call: 600 x $2 + 1,500 x $10 + 83,000 x $0.10 per M = $0.0245 x 88
+        assertInr("2.16", second.spentInr());
     }
 
     /** Writers: the first issue of a notice writes the notice prefix; the next issues read it (same behaviour, cheaper estimate). */
@@ -200,7 +200,7 @@ class CacheAwareCostEstimateTest {
         NoticeCallBudget wide = new NoticeCallBudget(Integer.MAX_VALUE, inr("100"), pricing);
         assertNotNull(agent.generateNewIssueDraft(issue, notice, ocr, "scn_73", noticeId, false, wide));
 
-        // second issue of the same notice: prefix at cache-read (30,000 x $0.20/M x 88 = 0.53) fits INR 31
+        // second issue of the same notice: prefix at cache-read (30,000 x $0.10/M x 88 = 0.26) fits INR 31
         NoticeCallBudget warm = new NoticeCallBudget(Integer.MAX_VALUE, inr("31"), pricing);
         assertNotNull(agent.generateNewIssueDraft(new MatchedIssue(2, "none", List.of(), "why", List.of(), Map.of(), List.of(), List.of()),
                 notice, ocr, "scn_73", noticeId, false, warm));

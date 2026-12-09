@@ -75,10 +75,10 @@ class MatchingEvalRunnerOfflineTest {
         assertFalse(out.contains("100.00%"), out);
         assertTrue(summary.path("fact_accuracy_pct").isNull());
 
-        // two failed attempts, each 7.1280 INR at Sonnet 5.5 prices (see ApiUsagePricingTest)
+        // two failed attempts, each 6.9520 INR at Sonnet 5.5 prices (see ApiUsagePricingTest)
         assertEquals(2, ledger.size());
-        assertEquals(0, new BigDecimal("14.2560").compareTo(ledger.totalInr()), ledger.totalInr().toPlainString());
-        assertEquals(14.256, summary.path("total_cost_inr").asDouble(), 1e-9);
+        assertEquals(0, new BigDecimal("13.9040").compareTo(ledger.totalInr()), ledger.totalInr().toPlainString());
+        assertEquals(13.904, summary.path("total_cost_inr").asDouble(), 1e-9);
         assertTrue(out.contains("step=matching attempt=1 stop_reason=end_turn FAILED(no_text_block) in=1000 cache_read=20000 cache_write=10000 out=5000 INR=7.1280"), out);
         assertTrue(out.contains("attempt=2"), out);
     }
