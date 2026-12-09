@@ -6,6 +6,7 @@ import { Sidebar } from "@/components/sidebar";
 import { DemoBanner } from "@/components/shell/demo-banner";
 import { Topbar } from "@/components/shell/topbar";
 import { fetchInbox } from "@/lib/api";
+import { SessionUserProvider } from "@/lib/hooks/use-session-user";
 import { installUnauthorizedRedirect } from "@/lib/auth-redirect";
 
 const POLL_MS = 15000;
@@ -37,13 +38,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [tick]);
 
   return (
-    <div className="flex min-h-screen">
-      <Sidebar inboxAwaiting={awaiting} />
-      <div className="flex min-h-screen flex-1 flex-col">
-        <DemoBanner />
-        <Topbar awaitingCount={awaiting} />
-        <div className="flex-1">{children}</div>
+    <SessionUserProvider>
+      <div className="flex min-h-screen">
+        <Sidebar inboxAwaiting={awaiting} />
+        <div className="flex min-h-screen flex-1 flex-col">
+          <DemoBanner />
+          <Topbar awaitingCount={awaiting} />
+          <div className="flex-1">{children}</div>
+        </div>
       </div>
-    </div>
+    </SessionUserProvider>
   );
 }

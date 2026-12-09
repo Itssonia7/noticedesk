@@ -8,6 +8,7 @@ import { GlobalSearch } from "@/components/shell/global-search";
 import { useToast } from "@/components/ui/toast";
 import { logout } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { initials, roleLabel, useSessionUser } from "@/lib/hooks/use-session-user";
 
 interface Props {
   awaitingCount: number;
@@ -16,6 +17,7 @@ interface Props {
 export function Topbar({ awaitingCount }: Props) {
   const router = useRouter();
   const { toast } = useToast();
+  const session = useSessionUser();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -64,11 +66,11 @@ export function Topbar({ awaitingCount }: Props) {
             className="flex items-center gap-2.5 rounded-sm px-1.5 py-1 transition-colors hover:bg-paper-tint"
           >
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-navy font-serif text-[12px] font-semibold text-paper">
-              RM
+              {session ? initials(session.name) : ""}
             </span>
             <span className="text-left text-[12px] leading-tight">
-              <span className="block font-semibold text-ink">Rohan Mehta</span>
-              <span className="block text-[11px] text-slate">Managing Partner</span>
+              <span className="block font-semibold text-ink">{session?.name ?? ""}</span>
+              <span className="block text-[11px] text-slate">{roleLabel(session?.role)}</span>
             </span>
           </button>
           {menuOpen ? (

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { cn } from "@/lib/cn";
+import { useSessionUser } from "@/lib/hooks/use-session-user";
 
 const links = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard, key: "dashboard" as const },
@@ -19,6 +20,7 @@ interface Props {
 }
 
 export function Sidebar({ inboxAwaiting = 0 }: Props) {
+  const session = useSessionUser();
   const pathname = usePathname() ?? "";
   return (
     <aside className="hidden w-[240px] shrink-0 flex-col border-r border-navy-rail/30 bg-navy-rail py-5 text-paper md:flex">
@@ -72,8 +74,8 @@ export function Sidebar({ inboxAwaiting = 0 }: Props) {
       </div>
 
       <div className="mt-auto border-t border-gold/15 px-6 pt-4 text-[11px] text-paper/60">
-        <p className="font-serif text-[13px] font-semibold text-paper">Mehta &amp; Associates</p>
-        <p className="mt-0.5">Mumbai · 4 partners</p>
+        {/* the signed-in user's firm (GET /v1/session), never a fixed demo name */}
+        <p className="font-serif text-[13px] font-semibold text-paper">{session?.firm_name ?? ""}</p>
       </div>
     </aside>
   );

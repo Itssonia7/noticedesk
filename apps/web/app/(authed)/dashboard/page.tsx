@@ -8,6 +8,7 @@ import { FilterBar } from "@/components/dashboard/filter-bar";
 import { NoticeTable } from "@/components/dashboard/notice-table";
 import { StatusTabs } from "@/components/dashboard/status-tabs";
 import { Button } from "@/components/ui/button";
+import { firstName, useSessionUser } from "@/lib/hooks/use-session-user";
 import {
   fetchClients,
   fetchInbox,
@@ -20,6 +21,7 @@ import {
 
 export default function DashboardPage() {
   const router = useRouter();
+  const session = useSessionUser();
   const [activeStatus, setActiveStatus] = useState<string>("issued");
   const [filterLaw, setFilterLaw] = useState<"GST" | "IT" | "">("");
   const [filterClientId, setFilterClientId] = useState<string>("");
@@ -107,7 +109,8 @@ export default function DashboardPage() {
             {today}
           </p>
           <h1 className="font-serif text-[36px] font-medium leading-tight tracking-tight text-navy-deep">
-            {greeting}, Rohan
+            {greeting}
+            {session?.name ? `, ${firstName(session.name)}` : ""}
           </h1>
           <p className="mt-1 font-serif text-[17px] italic text-slate">
             You have {decisionsToday}{" "}

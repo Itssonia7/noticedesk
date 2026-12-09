@@ -40,6 +40,10 @@ public class SessionController {
 
         Map<String, Object> user = new HashMap<>(rows.get(0));
         user.put("tenant_id", tenantId);
+        // the firm's name for the website's sidebar (tenants is not row-level secured)
+        var firm = jdbc.queryForList("SELECT legal_name FROM tenants WHERE tenant_id = CAST(:tid AS uuid)",
+                Map.of("tid", tenantId), String.class);
+        user.put("firm_name", firm.isEmpty() ? null : firm.get(0));
 
         log.info("Session loaded for user={} tenant={}", userId, tenantId);
         return user;
