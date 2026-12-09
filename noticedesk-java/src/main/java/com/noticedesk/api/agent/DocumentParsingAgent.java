@@ -105,9 +105,18 @@ public class DocumentParsingAgent {
         String text = n.text();
         int at = text.lastIndexOf(FILENAME_MARKER);
         String maskedOcr = at >= 0 ? text.substring(0, at) : text;
-        String maskedFilename = at >= 0 ? text.substring(at + FILENAME_MARKER.length()) : "document";
-        return new Masked(new ParseInput(input.inboxId(), maskedFilename, input.ingestChannel(), maskedOcr,
+        // the file name is never sent, masked or not: a firm's file names often carry the client's name in a form the
+        // anonymiser does not recognise. The model gets a neutral name with the original extension only.
+        return new Masked(new ParseInput(input.inboxId(), neutralFilename(filename), input.ingestChannel(), maskedOcr,
                 input.ocrProvider(), input.pageCount()), n);
+    }
+
+    /** "notice" plus the original extension (letters / digits, up to 5), e.g. notice.pdf. */
+    static String neutralFilename(String filename) {
+        String f = filename != null ? filename.strip() : "";
+        int dot = f.lastIndexOf('.');
+        String ext = dot >= 0 ? f.substring(dot + 1).toLowerCase(java.util.Locale.ROOT) : "";
+        return ext.matches("[a-z0-9]{1,5}") ? "notice." + ext : "notice";
     }
 
     @SuppressWarnings("unchecked")
