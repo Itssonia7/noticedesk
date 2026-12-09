@@ -79,3 +79,6 @@ AAQCS3456P
 APBPP1234D
 MNOPQ9012R
 PQRST5678K
+
+# Real-Postgres inbox parse test (noticedesk-java/src/test/java/com/noticedesk/api/workflow/InboxParseOnPostgresTest.java)
+27AAACZ1111Q1Z5
