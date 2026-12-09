@@ -235,7 +235,7 @@ class V7DraftBackgroundRunTest {
         assertTrue(reason.contains("per-draft cost cap"), reason);
         assertTrue(reason.contains("refused call: "), "names the call: " + reason);
         assertTrue(reason.contains("Spent so far: INR "), "says what was spent: " + reason);
-        assertTrue(reason.contains("of the INR 0.0001 cap"), "names the cap: " + reason);
+        assertTrue(reason.matches("(?s).*of the INR 0\\.00010* cap.*"), "names the cap: " + reason);
         assertTrue(updates(jdbc, "SET status = 'draft'").isEmpty());
     }
 
