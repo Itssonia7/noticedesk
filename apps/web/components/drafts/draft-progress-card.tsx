@@ -4,16 +4,17 @@ import { useEffect, useState } from "react";
 
 import { cn } from "@/lib/cn";
 
-// Five named steps the user sees during the ~60-90s wait. Real progress
-// events would come from a Temporal-fronted progress endpoint; this is
-// purely visual pacing for the Phase 1 inline workflow.
+// Named stages shown while the server runs the draft in the background. The
+// server does not report its progress, so this is visual pacing only; the card
+// is replaced as soon as the run is complete or stopped (the draft tab polls).
 const STEPS = [
-  { at: 0,  label: "Loading registration-scoped context…" },
-  { at: 8,  label: "Drafting 15-section reply via Claude Opus…" },
-  { at: 32, label: "Verifying citations against IndianKanoon…" },
-  { at: 44, label: "Stripping unverified citations and building source map…" },
-  { at: 52, label: "Persisting draft + audit log…" },
+  { at: 0, label: "Reading the notice…" },
+  { at: 20, label: "Matching the notice's issues to the firm's issue cards…" },
+  { at: 90, label: "Drafting the reply, issue by issue…" },
+  { at: 240, label: "Checking citations and the draft…" },
 ];
+// Bar scale: a run can take several minutes.
+const EXPECTED_SECONDS = 600;
 
 interface Props {
   // When true the card mounts and starts counting; when false it unmounts.
@@ -50,8 +51,7 @@ export function DraftProgressCard({
 
   const currentStep =
     STEPS.slice().reverse().find((s) => elapsed >= s.at) ?? STEPS[0];
-  // 60s is the budget the brief commits to; show the bar relative to that.
-  const pct = Math.min(95, Math.round((elapsed / 60) * 100));
+  const pct = Math.min(95, Math.round((elapsed / EXPECTED_SECONDS) * 100));
 
   return (
     <div className="rounded-md border border-slate-line bg-white px-8 py-10">
@@ -62,9 +62,9 @@ export function DraftProgressCard({
         {title}
       </h2>
       <p className="mb-6 max-w-[640px] font-serif text-[14px] italic text-slate">
-        Typically completes in 45-120 seconds with Claude Opus on a real
-        notice. The draft will appear automatically when ready &mdash; you
-        don&rsquo;t need to wait on this screen.
+        This can take several minutes. You can leave this page: the draft
+        keeps running on the server and appears here when it is ready. Do not
+        start it again while it runs.
       </p>
 
       <div className="mb-5 h-2 w-full overflow-hidden rounded-full bg-paper-tint">
@@ -105,7 +105,10 @@ export function DraftProgressCard({
       </ul>
 
       <p className="mt-6 text-[11px] text-slate">
-        Elapsed: <strong className="font-mono text-ink">{elapsed}s</strong>
+        Elapsed on this page:{" "}
+        <strong className="font-mono text-ink">
+          {Math.floor(elapsed / 60)}m {String(elapsed % 60).padStart(2, "0")}s
+        </strong>
       </p>
     </div>
   );
