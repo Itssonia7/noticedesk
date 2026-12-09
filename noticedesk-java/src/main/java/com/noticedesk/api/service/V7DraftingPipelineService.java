@@ -64,6 +64,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import com.noticedesk.api.service.llm.DraftRunContext;
 import java.util.*;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -1629,32 +1630,58 @@ public class V7DraftingPipelineService {
         sb.append("</ul>");
     }
 
-    private void persistIssueMatches(UUID tenantId, UUID noticeId, List<MatchedIssue> issues) {
-        if (jdbc == null) return;
-        for (MatchedIssue issue : issues) {
-            try {
+    /** Runs the issue_matches inserts in a transaction with the tenant set; absent in narrow unit tests. */
+    private org.springframework.transaction.support.TransactionTemplate tx;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setTransactionTemplate(org.springframework.transaction.support.TransactionTemplate tx) {
+        this.tx = tx;
+    }
+
+    /**
+     * Stores the matcher's result per issue. issue_matches is row-level secured, and the pipeline runs outside any
+     * transaction, so the rows are written in one short transaction with {@code app.current_tenant} set inside it
+     * (without it every insert was refused by the policy). The draft id of the run in progress is stored too. A failure
+     * is logged and never stops the draft.
+     */
+    void persistIssueMatches(UUID tenantId, UUID noticeId, List<MatchedIssue> issues) {
+        if (jdbc == null || tenantId == null || noticeId == null || issues == null || issues.isEmpty()) return;
+        DraftRunContext run = DraftRunContext.current();
+        UUID draftId = run != null ? run.draftId() : null;
+        Runnable work = () -> {
+            jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
+                    Map.of("tid", tenantId.toString()), String.class);
+            for (MatchedIssue issue : issues) {
                 String sql = """
                         INSERT INTO issue_matches (
-                            tenant_id, notice_id, issue_no, status, card_ids, facts, why, flags
+                            tenant_id, notice_id, draft_id, issue_no, status, card_ids, facts, why, flags
                         ) VALUES (
-                            CAST(:tid AS UUID), CAST(:nid AS UUID), :issueNo, :status,
+                            CAST(:tid AS UUID), CAST(:nid AS UUID), CAST(:did AS UUID), :issueNo, :status,
                             CAST(:cardIds AS JSONB), CAST(:facts AS JSONB), :why, CAST(:flags AS JSONB)
                         )
                         """;
-                Map<String, Object> params = Map.of(
-                        "tid", tenantId.toString(),
-                        "nid", noticeId.toString(),
-                        "issueNo", issue.issueNo(),
-                        "status", issue.status(),
-                        "cardIds", objectMapper.writeValueAsString(issue.cardIds()),
-                        "facts", objectMapper.writeValueAsString(issue.facts()),
-                        "why", issue.why() != null ? issue.why() : "",
-                        "flags", objectMapper.writeValueAsString(issue.flags())
-                );
+                Map<String, Object> params = new HashMap<>();
+                params.put("tid", tenantId.toString());
+                params.put("nid", noticeId.toString());
+                params.put("did", draftId != null ? draftId.toString() : null);
+                params.put("issueNo", issue.issueNo());
+                params.put("status", issue.status());
+                try {
+                    params.put("cardIds", objectMapper.writeValueAsString(issue.cardIds()));
+                    params.put("facts", objectMapper.writeValueAsString(issue.facts()));
+                    params.put("flags", objectMapper.writeValueAsString(issue.flags()));
+                } catch (Exception e) {
+                    throw new IllegalStateException("could not serialise issue match #" + issue.issueNo(), e);
+                }
+                params.put("why", issue.why() != null ? issue.why() : "");
                 jdbc.update(sql, params);
-            } catch (Exception e) {
-                log.error("Failed to persist issue_match row for issue #{}", issue.issueNo(), e);
             }
+        };
+        try {
+            if (tx != null) tx.executeWithoutResult(status -> work.run());
+            else work.run();
+        } catch (Exception e) {
+            log.error("Failed to persist issue_matches for notice {} (the draft continues): {}", noticeId, e.getMessage());
         }
     }
 
