@@ -222,10 +222,15 @@ noticedesk:
     models:
       # output-per-million applies to all output tokens, thinking included.
       # cache-write = 5-minute ephemeral cache write = 1.25x input.
+      # Anthropic prices last verified 2026-12-09 against the published price list
+      # https://platform.claude.com/docs/en/about-claude/pricing (claude-haiku-4-5, claude-opus-4-7, claude-sonnet-5-5,
+      # claude-opus-5-5, claude-haiku-5-5 checked and corrected there). The claude-3-* rows are no longer on that page
+      # and were left unchanged (unverified). The gemini row is the free tier (see below), not checked.
+      # cache hits on Sonnet 5.5 / Opus 5.5 are 0.05x input (price list footnote)
       "claude-sonnet-5-5":
         input-per-million: 2.00
         output-per-million: 10.00
-        cache-read-per-million: 0.20
+        cache-read-per-million: 0.10
         cache-write-per-million: 2.50
       "claude-3-5-sonnet-20241022":
         input-per-million: 3.0
@@ -238,15 +243,15 @@ noticedesk:
         cache-read-per-million: 0.08
         cache-write-per-million: 1.00
       "claude-haiku-4-5-20251001":
-        input-per-million: 0.80
-        output-per-million: 4.00
-        cache-read-per-million: 0.08
-        cache-write-per-million: 1.00
+        input-per-million: 1.00
+        output-per-million: 5.00
+        cache-read-per-million: 0.10
+        cache-write-per-million: 1.25
       "claude-opus-4-7":
-        input-per-million: 15.0
-        output-per-million: 75.0
-        cache-read-per-million: 1.50
-        cache-write-per-million: 18.75
+        input-per-million: 5.00
+        output-per-million: 25.00
+        cache-read-per-million: 0.50
+        cache-write-per-million: 6.25
       "claude-opus-5-5":
         input-per-million: 4.00
         output-per-million: 20.00
