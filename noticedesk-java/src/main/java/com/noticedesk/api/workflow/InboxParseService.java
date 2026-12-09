@@ -89,7 +89,7 @@ public class InboxParseService {
 
         DocumentParsingAgent.ParsedDocument parsed;
         try {
-            parsed = documentParsingAgent.parseDocument(input);
+            parsed = documentParsingAgent.parseDocument(input, tenantId);
         } catch (RuntimeException e) {
             boolean retry = e instanceof LlmTransientException && attempt < MAX_PARSE_ATTEMPTS;
             String reason = (retry ? "Parsing attempt " + attempt + " of " + MAX_PARSE_ATTEMPTS + " failed; it will be retried: "

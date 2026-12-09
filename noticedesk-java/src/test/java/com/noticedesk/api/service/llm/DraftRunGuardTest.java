@@ -26,9 +26,9 @@ class DraftRunGuardTest {
         AppProperties yml = TestAppProperties.fromApplicationYml();
         assertFalse(yml.getDrafting().isLegacyOneShot(), "v7 is the default; the one-shot path is opt-in");
         DraftRunGuard guard = DraftRunGuard.fromProperties(yml);
-        assertEquals(0, new BigDecimal("25").compareTo(guard.maxCostInr()));
+        assertEquals(0, new BigDecimal("60").compareTo(guard.maxCostInr()));
         assertEquals(2, guard.maxConsecutiveFailures());
-        assertEquals(0, new BigDecimal("25").compareTo(DraftRunGuard.fromProperties(new AppProperties()).maxCostInr()));
+        assertEquals(0, new BigDecimal("60").compareTo(DraftRunGuard.fromProperties(new AppProperties()).maxCostInr()));
     }
 
     @Test

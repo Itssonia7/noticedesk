@@ -231,7 +231,11 @@ class V7DraftBackgroundRunTest {
 
         List<Map<String, Object>> failed = updates(jdbc, "status = 'failed'");
         assertEquals(1, failed.size());
-        assertTrue(String.valueOf(failed.get(0).get("reason")).contains("per-draft cost cap"), String.valueOf(failed.get(0).get("reason")));
+        String reason = String.valueOf(failed.get(0).get("reason"));
+        assertTrue(reason.contains("per-draft cost cap"), reason);
+        assertTrue(reason.contains("refused call: "), "names the call: " + reason);
+        assertTrue(reason.contains("Spent so far: INR "), "says what was spent: " + reason);
+        assertTrue(reason.contains("of the INR 0.0001 cap"), "names the cap: " + reason);
         assertTrue(updates(jdbc, "SET status = 'draft'").isEmpty());
     }
 

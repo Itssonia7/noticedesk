@@ -22,7 +22,7 @@ import java.util.List;
  */
 public final class DraftRunGuard {
 
-    public static final BigDecimal DEFAULT_MAX_COST_INR = new BigDecimal("25");
+    public static final BigDecimal DEFAULT_MAX_COST_INR = new BigDecimal("60");
     public static final int DEFAULT_MAX_CONSECUTIVE_FAILURES = 2;
 
     private final BigDecimal maxCostInr;

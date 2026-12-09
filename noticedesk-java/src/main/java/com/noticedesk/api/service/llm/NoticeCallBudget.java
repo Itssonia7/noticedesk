@@ -247,7 +247,8 @@ public final class NoticeCallBudget {
                 reason = "no price configured for model " + model + "; its cost cannot be capped";
             } else if (spentInr.add(est.totalInr()).compareTo(maxCostInr) > 0) {
                 reason = "per-notice cost cap: worst case of this call INR " + inr(est.totalInr()) + " + spent INR " + inr(spentInr)
-                        + " exceeds the cap of INR " + maxCostInr.toPlainString();
+                        + " exceeds the cap of INR " + maxCostInr.toPlainString() + " (refused call: " + callLabel(agentKey)
+                        + ", model " + model + ", up to " + maxTokens + " output tokens)";
             }
         }
         if (reason != null) {
@@ -274,7 +275,7 @@ public final class NoticeCallBudget {
                 reason = "per-notice cost cap reached (INR " + inr(spentInr) + " of " + maxCostInr + ")";
             } else if (spentInr.add(cost).compareTo(maxCostInr) > 0) {
                 reason = "per-notice cost cap: this call INR " + inr(cost) + " + spent INR " + inr(spentInr)
-                        + " exceeds the cap of INR " + maxCostInr.toPlainString();
+                        + " exceeds the cap of INR " + maxCostInr.toPlainString() + " (refused call: " + callLabel(step) + ")";
             }
         }
         String line = "step=" + step + " cost_INR=" + inr(cost) + " spent_INR=" + inr(spentInr)
@@ -288,6 +289,22 @@ public final class NoticeCallBudget {
             log.info("[call-check] {} allowed", line);
         }
         return reason;
+    }
+
+    /** A readable name of the call an agent key / step makes, for refusal messages. */
+    public static String callLabel(String agentKey) {
+        if (agentKey == null) return "model call";
+        return switch (agentKey) {
+            case "matching" -> "issue matching";
+            case "shortlist" -> "shortlist title pass";
+            case "partial_drafting" -> "partial-drafting writer";
+            case "template_variables" -> "template variables";
+            case "new_issue" -> "new-issue writer";
+            case HIGH_STAKES -> "high-stakes writer";
+            case "document_parsing", "parsing" -> "document parsing";
+            default -> agentKey.toLowerCase(java.util.Locale.ROOT).contains("kanoon") || agentKey.startsWith("ik_")
+                    ? "IndianKanoon citation check (" + agentKey + ")" : agentKey;
+        };
     }
 
     /** Number of calls refused by this budget so far (callers compare before/after a writer call). */

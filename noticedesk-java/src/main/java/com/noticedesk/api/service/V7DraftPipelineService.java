@@ -242,7 +242,9 @@ public class V7DraftPipelineService {
             result = pipeline.runPipeline(input(r, n), r.tenantId(), r.noticeId(), budget, true);
         } catch (CostCapExceededException e) {
             throw failed("Stopped at the per-draft cost cap of INR " + guard.maxCostInr().toPlainString()
-                    + " before the next call (" + e.getMessage() + "). No draft was saved; raise "
+                    + " before the next call (" + e.getMessage() + "). Spent so far: INR "
+                    + budget.spentInr().setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " of the INR "
+                    + guard.maxCostInr().toPlainString() + " cap. No draft was saved; raise "
                     + "DRAFTING_MAX_COST_INR_PER_DRAFT or retry.", budget, n, e);
         } catch (MatchingFailedException e) {
             throw failed("Issue matching did not produce a usable result: " + e.getMessage() + ".", budget, n, e);

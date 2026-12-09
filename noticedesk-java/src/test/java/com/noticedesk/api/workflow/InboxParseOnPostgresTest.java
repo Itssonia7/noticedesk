@@ -61,7 +61,7 @@ class InboxParseOnPostgresTest {
         parseBehaviour = in -> parsedWithGstin();
         DocumentParsingAgent agent = new DocumentParsingAgent(null, null, null, null) {
             @Override
-            public ParsedDocument parseDocument(ParseInput input) {
+            public ParsedDocument parseDocument(ParseInput input, UUID tenantId) {
                 parseCalls.incrementAndGet();
                 return parseBehaviour.apply(input);
             }
@@ -164,7 +164,7 @@ class InboxParseOnPostgresTest {
         InboxParseService withFailingIndex = new InboxParseService(pg.jdbc, pg.tx,
                 new DocumentParsingAgent(null, null, null, null) {
                     @Override
-                    public ParsedDocument parseDocument(ParseInput input) {
+                    public ParsedDocument parseDocument(ParseInput input, UUID tenantId) {
                         parseCalls.incrementAndGet();
                         return parsedWithGstin();
                     }

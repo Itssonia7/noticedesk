@@ -414,6 +414,8 @@ public class AppProperties {
         private String promptVersion = "v1";
         private int maxTokens = 4096;
         private double temperature = 0.0;
+        /** Cap (INR) of the upload-time parse call, checked against its worst case before the call. */
+        private double maxCostInr = 5.0;
         private String citationProvider = "stub";
         private String indiankanoonApiToken;
     }
@@ -427,7 +429,7 @@ public class AppProperties {
          */
         private boolean legacyOneShot = false;
         /** Hard spend cap of one draft run from the website, INR (model + IndianKanoon calls). */
-        private double maxCostInrPerDraft = 25.0;
+        private double maxCostInrPerDraft = 60.0;
         /** A draft run stops after this many failed or unusable model calls in a row (an attempt and its retry). */
         private int maxConsecutiveFailures = 2;
         private int ocrExcerptChars = 20000;
