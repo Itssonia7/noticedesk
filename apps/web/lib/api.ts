@@ -622,6 +622,8 @@ export interface DraftSummary {
   citation_summary: Record<string, number> | null;
   generated_at: string | null;
   generated_by_name: string | null;
+  // Why a run stopped (status "failed").
+  failure_reason?: string | null;
 }
 
 // A problem a check found in the draft. "blocking" findings stop export,
@@ -667,33 +669,54 @@ export interface GenerateDraftBody {
   format_profile?: DraftFormatProfile;
 }
 
+// Starts a draft run. The backend answers at once: status "generating" (HTTP 202)
+// while the run continues in the background, to be polled with fetchDraftStatus;
+// the legacy one-shot path answers with the finished draft (status "draft").
+export interface GenerateDraftResult {
+  draft_id: string;
+  version: number;
+  status: string;
+  citation_summary: Record<string, number>;
+  sections_kept: number;
+}
+
 export async function generateDraft(
   noticeId: string,
   body: GenerateDraftBody,
-): Promise<{
-  draft_id: string;
-  version: number;
-  citation_summary: Record<string, number>;
-  sections_kept: number;
-}> {
+): Promise<GenerateDraftResult> {
   const res = await fetch(`/api/notices/${noticeId}/draft`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await apiErrorFromResponse(res, "draft generation failed");
-  return (await res.json()) as {
-    draft_id: string;
-    version: number;
-    citation_summary: Record<string, number>;
-    sections_kept: number;
-  };
+  return (await res.json()) as GenerateDraftResult;
 }
 
+export interface DraftRunStatus {
+  draft_id: string;
+  matter_id: string;
+  notice_id: string | null;
+  version: number;
+  status: string;
+  failure_reason: string | null;
+  cost_inr: number | null;
+}
+
+export async function fetchDraftStatus(draftId: string): Promise<DraftRunStatus> {
+  const res = await fetch(`/api/drafts/${draftId}/status`, { cache: "no-store" });
+  if (!res.ok) throw await apiErrorFromResponse(res, "could not read the draft status");
+  return (await res.json()) as DraftRunStatus;
+}
+
+// includeFailed: also the rows of runs in progress ("generating") and stopped
+// runs ("failed", with failure_reason), newest first.
 export async function fetchDraftVersions(
   matterId: string,
+  includeFailed = false,
 ): Promise<{ drafts: DraftSummary[]; total: number }> {
-  const res = await fetch(`/api/matters/${matterId}/drafts`, { cache: "no-store" });
+  const q = includeFailed ? "?include_failed=true" : "";
+  const res = await fetch(`/api/matters/${matterId}/drafts${q}`, { cache: "no-store" });
   if (!res.ok) throw new Error(`failed to load drafts (${res.status})`);
   const data = await res.json();
   if (Array.isArray(data)) {

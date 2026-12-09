@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CompareVersionsModal } from "@/components/drafts/compare-versions-modal";
 import { DraftEmptyState } from "@/components/drafts/draft-empty-state";
@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/toast";
 import {
   approveDraft,
   fetchDraft,
+  fetchDraftStatus,
   fetchDraftVersions,
   fetchTriage,
   generateDraft,
@@ -25,6 +26,14 @@ import {
   type TriagePayload,
 } from "@/lib/api";
 import { isRateLimited, useRateLimitRetry } from "@/lib/hooks/use-rate-limit-retry";
+
+// How often the tab asks whether a background draft run has finished.
+const POLL_MS = 5000;
+
+// A complete version of the reply (not a run in progress, not a stopped run).
+function isVersion(d: DraftSummary): boolean {
+  return d.status !== "generating" && d.status !== "failed";
+}
 
 interface Props {
   noticeId: string;
@@ -43,11 +52,33 @@ export function DraftTab({ noticeId, matterId }: Props) {
   const [regenOpen, setRegenOpen] = useState(false);
   const rateLimit = useRateLimitRetry();
 
+  // The background run being waited for (survives a reload: found again from the list).
+  const [runningDraftId, setRunningDraftId] = useState<string | null>(null);
+  // The newest run of this notice stopped: its reason stays visible after a reload.
+  const [lastFailure, setLastFailure] = useState<{ version: number; reason: string } | null>(null);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Every row of the matter, newest first; the version list keeps complete drafts only.
   const loadVersions = useCallback(async (): Promise<DraftSummary[]> => {
-    const res = await fetchDraftVersions(matterId);
-    setVersions(res.drafts);
-    return res.drafts;
-  }, [matterId]);
+    const res = await fetchDraftVersions(matterId, true);
+    const complete = res.drafts.filter(isVersion);
+    setVersions(complete);
+    // the newest run of this notice decides whether a run is in progress or stopped
+    const own = res.drafts.find((d) => !d.notice_id || d.notice_id === noticeId);
+    if (own?.status === "generating") {
+      setRunningDraftId(own.draft_id);
+      setBusy(true);
+      setLastFailure(null);
+    } else if (own?.status === "failed") {
+      setLastFailure({
+        version: own.version,
+        reason: own.failure_reason || "The draft run stopped without a reason.",
+      });
+    } else {
+      setLastFailure(null);
+    }
+    return complete;
+  }, [matterId, noticeId]);
 
   const loadDraft = useCallback(async (draftId: string) => {
     const d = await fetchDraft(draftId);
@@ -78,10 +109,47 @@ export function DraftTab({ noticeId, matterId }: Props) {
     };
   }, [loadVersions, loadDraft, noticeId]);
 
+  // Poll the background run until it is complete ("draft") or stopped ("failed").
+  useEffect(() => {
+    if (!runningDraftId) return;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const st = await fetchDraftStatus(runningDraftId);
+        if (cancelled) return;
+        if (st.status === "generating") {
+          pollTimer.current = setTimeout(() => void tick(), POLL_MS);
+          return;
+        }
+        setRunningDraftId(null);
+        setBusy(false);
+        if (st.status === "failed") {
+          const reason = st.failure_reason || "The draft run stopped without a reason.";
+          setLastFailure({ version: st.version, reason });
+          await loadVersions();
+        } else {
+          setLastFailure(null);
+          await loadVersions();
+          await loadDraft(st.draft_id);
+          toast(`Draft v${st.version} generated`, "success");
+        }
+      } catch {
+        // a network blip: keep waiting, the run itself is unaffected
+        if (!cancelled) pollTimer.current = setTimeout(() => void tick(), POLL_MS);
+      }
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (pollTimer.current) clearTimeout(pollTimer.current);
+    };
+  }, [runningDraftId, loadVersions, loadDraft, toast]);
+
   async function handleGenerate(opts: DraftOptions, attempt = 0) {
     rateLimit.cancel();
     setBusy(true);
     setError(null);
+    setLastFailure(null);
     try {
       const res = await generateDraft(noticeId, {
         tone: opts.tone,
@@ -89,22 +157,30 @@ export function DraftTab({ noticeId, matterId }: Props) {
         include_cross_registration: opts.includeCross,
         format_profile: opts.formatProfile,
       });
-      const list = await loadVersions();
+      if (res.status === "generating") {
+        // the run continues on the server; the effect above polls it
+        setRunningDraftId(res.draft_id);
+        return;
+      }
+      await loadVersions();
       await loadDraft(res.draft_id);
       toast(
         `Draft v${res.version} generated · ${res.citation_summary.verified ?? 0} verified, ${res.citation_summary.stripped ?? 0} stripped`,
         "success",
       );
-      void list;
+      setBusy(false);
     } catch (e: unknown) {
       if (isRateLimited(e) && attempt === 0) {
         // Provider throttled us: count down and retry once automatically.
         rateLimit.schedule(e.retryAfterSeconds, () => void handleGenerate(opts, attempt + 1));
+        setBusy(false);
       } else {
         setError(e instanceof Error ? e.message : "draft failed");
+        setBusy(false);
+        // 409: a run is already in progress for this notice; pick it up and wait for it.
+        // 422: the run was refused before any model call; the stopped row shows its reason.
+        await loadVersions().catch(() => undefined);
       }
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -159,10 +235,18 @@ export function DraftTab({ noticeId, matterId }: Props) {
 
   const triageBanner = renderTriageBanner(triage);
 
+  const failureBanner =
+    lastFailure && !busy ? (
+      <div className="rounded-md border border-alarm/30 bg-alarm-bg px-4 py-3 text-[12.5px] text-alarm">
+        <strong>The last draft run (v{lastFailure.version}) stopped.</strong> {lastFailure.reason}
+      </div>
+    ) : null;
+
   if (versions.length === 0 || !draft) {
     return (
       <div className="space-y-4">
         {triageBanner}
+        {failureBanner}
         <DraftEmptyState
           busy={busy}
           error={error}
@@ -176,6 +260,7 @@ export function DraftTab({ noticeId, matterId }: Props) {
   return (
     <div className="space-y-4">
       {triageBanner}
+      {failureBanner}
       <div className="overflow-hidden rounded-md border border-slate-line bg-white">
       <DraftToolbar
         current={draft}
@@ -205,8 +290,8 @@ export function DraftTab({ noticeId, matterId }: Props) {
         <div className="px-6 py-6">
           <DraftProgressCard
             busy
-            eyebrow="Regenerating draft"
-            title={`Replacing v${draft.version} with a fresh generation — previous version stays in history`}
+            eyebrow="Generating a new version"
+            title={`A new version is being generated; v${draft.version} stays in the history`}
           />
         </div>
       ) : (

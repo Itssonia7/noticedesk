@@ -90,6 +90,27 @@ public final class PostgresRig implements AutoCloseable {
         return id;
     }
 
+    /** Synthetic client + GST registration + matter + notice of {@code tenantId}; ids by name. */
+    public Map<String, UUID> seedNotice(UUID tenantId, String pan, String gstin) {
+        return inTenant(tenantId, () -> {
+            UUID client = jdbc.queryForObject("""
+                    INSERT INTO clients (tenant_id, pan, legal_name) VALUES (:t, :pan, 'Zeta Synthetic Traders Pvt Ltd')
+                    RETURNING client_id""", Map.of("t", tenantId, "pan", pan), UUID.class);
+            UUID reg = jdbc.queryForObject("""
+                    INSERT INTO client_registrations (tenant_id, client_id, registration_type, identifier_value, state_code)
+                    VALUES (:t, :c, 'GST', :g, '27') RETURNING registration_id""",
+                    Map.of("t", tenantId, "c", client, "g", gstin), UUID.class);
+            UUID matter = jdbc.queryForObject("""
+                    INSERT INTO matters (tenant_id, client_id, registration_id, law) VALUES (:t, :c, :r, 'GST')
+                    RETURNING matter_id""", Map.of("t", tenantId, "c", client, "r", reg), UUID.class);
+            UUID notice = jdbc.queryForObject("""
+                    INSERT INTO notices (tenant_id, matter_id, client_id, registration_id, law, ingest_channel)
+                    VALUES (:t, :m, :c, :r, 'GST', 'web_upload') RETURNING notice_id""",
+                    Map.of("t", tenantId, "m", matter, "c", client, "r", reg), UUID.class);
+            return Map.of("client", client, "registration", reg, "matter", matter, "notice", notice);
+        });
+    }
+
     static String withDatabase(String url, String db) {
         int q = url.indexOf('?');
         String base = q >= 0 ? url.substring(0, q) : url;

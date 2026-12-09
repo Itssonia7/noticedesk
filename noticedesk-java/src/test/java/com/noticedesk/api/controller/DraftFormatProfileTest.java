@@ -48,7 +48,7 @@ class DraftFormatProfileTest {
         when(jdbc.queryForObject(contains("set_config"), anyMap(), eq(String.class))).thenReturn("ok");
         when(jdbc.queryForList(contains("FROM notices"), anyMap()))
                 .thenReturn(List.of(Map.of("notice_id", NOTICE, "matter_id", MATTER)));
-        when(dispatcher.dispatchGenerateDraft(anyMap()))
+        when(dispatcher.startGenerateDraft(anyMap()))
                 .thenReturn(Map.of("draftId", DRAFT.toString(), "version", 1, "sectionsKept", 15));
         TenantContextHolder.set(new AuthClaims(USER, TENANT, null));
     }
@@ -61,7 +61,7 @@ class DraftFormatProfileTest {
     @SuppressWarnings("unchecked")
     private Map<String, Object> dispatchedJob() {
         ArgumentCaptor<Map<String, Object>> job = ArgumentCaptor.forClass(Map.class);
-        verify(dispatcher).dispatchGenerateDraft(job.capture());
+        verify(dispatcher).startGenerateDraft(job.capture());
         return job.getValue();
     }
 
@@ -81,11 +81,11 @@ class DraftFormatProfileTest {
     void eachAllowedFormatIsAcceptedAndPassedToTheDraftingJob() {
         for (String profile : List.of("full_submission", "tabular_reconciliation", "adjournment")) {
             reset(dispatcher);
-            when(dispatcher.dispatchGenerateDraft(anyMap()))
+            when(dispatcher.startGenerateDraft(anyMap()))
                     .thenReturn(Map.of("draftId", DRAFT.toString(), "version", 2));
 
             Map<String, Object> out = controller.generateDraft(NOTICE,
-                    new DraftController.GenerateDraftRequest("conciliatory", "Ask for time.", false, profile));
+                    new DraftController.GenerateDraftRequest("conciliatory", "Ask for time.", false, profile)).getBody();
 
             assertEquals(profile, out.get("format_profile"));
             assertEquals(DRAFT, out.get("draft_id"));
@@ -95,6 +95,18 @@ class DraftFormatProfileTest {
             assertEquals("Ask for time.", job.get("partner_instructions"));
             assertEquals(NOTICE.toString(), job.get("notice_id"));
         }
+    }
+
+    @Test
+    void aStartedRunAnswers202WithTheDraftIdAndStatusGenerating() {
+        reset(dispatcher);
+        when(dispatcher.startGenerateDraft(anyMap()))
+                .thenReturn(Map.of("draftId", DRAFT.toString(), "version", 4, "status", "generating"));
+        var res = controller.generateDraft(NOTICE, null);
+        assertEquals(202, res.getStatusCode().value());
+        assertEquals("generating", res.getBody().get("status"));
+        assertEquals(DRAFT, res.getBody().get("draft_id"));
+        assertEquals(4, res.getBody().get("version"));
     }
 
     @Test
@@ -116,7 +128,7 @@ class DraftFormatProfileTest {
 
     @Test
     void absentFormatDefaultsToFullSubmission() {
-        Map<String, Object> out = controller.generateDraft(NOTICE, null);
+        Map<String, Object> out = controller.generateDraft(NOTICE, null).getBody();
         assertEquals("full_submission", out.get("format_profile"));
         Map<String, Object> job = dispatchedJob();
         assertEquals("full_submission", job.get("format_profile"));
@@ -124,7 +136,7 @@ class DraftFormatProfileTest {
         assertEquals(Boolean.FALSE, job.get("include_cross_registration"));
 
         reset(dispatcher);
-        when(dispatcher.dispatchGenerateDraft(anyMap())).thenReturn(Map.of("draftId", DRAFT.toString(), "version", 3));
+        when(dispatcher.startGenerateDraft(anyMap())).thenReturn(Map.of("draftId", DRAFT.toString(), "version", 3));
         controller.generateDraft(NOTICE, new DraftController.GenerateDraftRequest(null, null, null, null));
         assertEquals("full_submission", dispatchedJob().get("format_profile"));
     }

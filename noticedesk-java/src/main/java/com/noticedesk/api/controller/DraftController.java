@@ -66,13 +66,15 @@ public class DraftController {
     // ---- POST /v1/notices/{id}/draft ----
 
     /**
-     * Generates a draft (v7 pipeline by default, see {@link WorkflowDispatcher#dispatchGenerateDraft}). Not one
-     * transaction: the run takes minutes and must be able to record a failed state. A failed run answers HTTP 422 with
-     * {@code error.message} = the reason and {@code error.details.draft_id}; the website shows the message.
+     * Starts a draft (v7 pipeline by default, see {@link WorkflowDispatcher#startGenerateDraft}) and answers at once:
+     * HTTP 202 with {@code draft_id} and {@code status = generating}; the run continues in the background and the
+     * website polls {@code GET /v1/drafts/{id}/status} until {@code draft} or {@code failed} (the reason is stored on
+     * the row). A notice with a run already in progress answers 409 ({@code draft_in_progress}); a pre-flight problem
+     * (models not configured, OCR is the stub, no active issue cards) fails the row at zero cost and answers 422 with
+     * the reason. The legacy one-shot path (behind its flag) still answers 201 with the finished draft.
      */
     @PostMapping("/notices/{id}/draft")
-    @ResponseStatus(HttpStatus.CREATED)
-    public Map<String, Object> generateDraft(
+    public ResponseEntity<Map<String, Object>> generateDraft(
             @PathVariable UUID id,
             @RequestBody(required = false) GenerateDraftRequest request) {
         String tenantId = TenantContextHolder.getTenantId();
@@ -109,28 +111,63 @@ public class DraftController {
                 ? request.partnerInstructions() : "");
         job.put("include_cross_registration", request != null && Boolean.TRUE.equals(request.includeCrossRegistration()));
 
-        // Commit read transaction context, then call workflow
-        Map<String, Object> result = workflowDispatcher.dispatchGenerateDraft(job);
+        Map<String, Object> result = workflowDispatcher.startGenerateDraft(job);
 
         UUID draftId = UUID.fromString((String) result.get("draftId"));
         int version = (int) result.getOrDefault("version", 1);
+        String status = String.valueOf(result.getOrDefault("status", "draft"));
+        boolean running = "generating".equals(status);
 
-        inTenantTx(tenantId, () -> {
-            auditService.emit(tenantId, userId, "draft.generated", "drafts", draftId.toString(),
-                    null, Map.of("notice_id", id.toString(), "version", version), 1);
-            return null;
-        });
-
-        log.info("Draft generated: draft_id={} notice_id={} version={} tenant={}", draftId, id, version, tenantId);
+        if (!running) {
+            // the legacy one-shot path finished here; the v7 run emits draft.generated when it completes
+            inTenantTx(tenantId, () -> {
+                auditService.emit(tenantId, userId, "draft.generated", "drafts", draftId.toString(),
+                        null, Map.of("notice_id", id.toString(), "version", version), 1);
+                return null;
+            });
+        }
+        log.info("Draft {}: draft_id={} notice_id={} version={} tenant={}", running ? "started" : "generated", draftId, id,
+                version, tenantId);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("draft_id", draftId);
         out.put("notice_id", id);
         out.put("matter_id", matterId);
         out.put("version", version);
+        out.put("status", status);
         out.put("format_profile", formatProfile);
         out.put("citation_summary", result.getOrDefault("citationSummary", Map.of()));
         out.put("sections_kept", result.getOrDefault("sectionsKept", 0));
+        return ResponseEntity.status(running ? HttpStatus.ACCEPTED : HttpStatus.CREATED).body(out);
+    }
+
+    // ---- GET /v1/drafts/{id}/status ----
+
+    /**
+     * The state of a draft run, for the website's polling: {@code status} ('generating', 'draft', 'failed', ...),
+     * {@code failure_reason} of a stopped run and {@code cost_inr} spent so far (set when the run ends).
+     */
+    @GetMapping("/drafts/{id}/status")
+    @Transactional(readOnly = true)
+    public Map<String, Object> getDraftStatus(@PathVariable UUID id) {
+        String tenantId = TenantContextHolder.getTenantId();
+        jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)", Map.of("tid", tenantId), String.class);
+        var rows = jdbc.queryForList(
+                """
+                SELECT draft_id, matter_id, notice_id, version, status, failure_reason, cost_inr, generated_at
+                FROM drafts WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)
+                """, Map.of("did", id, "tid", tenantId));
+        if (rows.isEmpty()) throw new NotFoundException("draft not found");
+        Map<String, Object> r = rows.get(0);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("draft_id", String.valueOf(r.get("draft_id")));
+        out.put("matter_id", String.valueOf(r.get("matter_id")));
+        out.put("notice_id", r.get("notice_id") != null ? r.get("notice_id").toString() : null);
+        out.put("version", r.get("version"));
+        out.put("status", r.get("status"));
+        out.put("failure_reason", r.get("failure_reason"));
+        out.put("cost_inr", r.get("cost_inr") instanceof Number n ? n.doubleValue() : null);
+        out.put("generated_at", isoTimestamp(r.get("generated_at")));
         return out;
     }
 

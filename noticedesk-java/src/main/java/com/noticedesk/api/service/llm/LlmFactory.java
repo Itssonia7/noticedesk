@@ -117,7 +117,7 @@ public class LlmFactory {
         if (provider == null || provider instanceof PrivacyGuardedLlmProvider) return provider;
         DraftRunContext run = DraftRunContext.current();
         if (run != null && run.privacy() != null) return new PrivacyGuardedLlmProvider(provider, run.privacy());
-        if (onWebRequest() && !(provider instanceof StubLlmProvider)) {
+        if ((onWebRequest() || onPrivacyStrictThread()) && !(provider instanceof StubLlmProvider)) {
             return PrivacyGuardedLlmProvider.refusingUnscoped(provider);
         }
         return provider;
@@ -126,6 +126,31 @@ public class LlmFactory {
     /** True on a thread serving a website request (Spring binds the request attributes to it). */
     static boolean onWebRequest() {
         return org.springframework.web.context.request.RequestContextHolder.getRequestAttributes() != null;
+    }
+
+    private static final ThreadLocal<Boolean> PRIVACY_STRICT = new ThreadLocal<>();
+
+    /**
+     * True on a thread doing website work off the request thread (the background draft run): there, as on a request
+     * thread, a model call with no privacy scope open is refused.
+     */
+    public static boolean onPrivacyStrictThread() {
+        return Boolean.TRUE.equals(PRIVACY_STRICT.get());
+    }
+
+    /**
+     * Runs {@code work} with this thread marked privacy-strict (see {@link #guarded}); the mark is removed afterwards.
+     * The background draft executor wraps every task in this.
+     */
+    public static void runPrivacyStrict(Runnable work) {
+        Boolean before = PRIVACY_STRICT.get();
+        PRIVACY_STRICT.set(Boolean.TRUE);
+        try {
+            work.run();
+        } finally {
+            if (before == null) PRIVACY_STRICT.remove();
+            else PRIVACY_STRICT.set(before);
+        }
     }
 
     /** Builds the provider client; tests override it with a fake (the guard wrapping above still applies). */

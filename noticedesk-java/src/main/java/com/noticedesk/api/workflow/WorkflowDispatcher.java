@@ -75,6 +75,28 @@ public class WorkflowDispatcher {
         return v7DraftRunner.run(job);
     }
 
+    /** Runs v7 draft generations in the background ({@link #startGenerateDraft}); absent in hand-built tests. */
+    @Autowired(required = false)
+    private DraftRunExecutor draftRunExecutor;
+
+    public void setDraftRunExecutor(DraftRunExecutor executor) {
+        this.draftRunExecutor = executor;
+    }
+
+    /**
+     * The website's draft button: the v7 run is started in the background ({@link V7DraftRunner#start}) and the result
+     * map says {@code status = generating}; the legacy one-shot path (behind its flag) still runs to the end here and
+     * says {@code status = draft}.
+     */
+    public Map<String, Object> startGenerateDraft(Map<String, Object> job) {
+        if (properties.getDrafting().isLegacyOneShot() || v7DraftRunner == null || draftRunExecutor == null) {
+            Map<String, Object> out = new HashMap<>(dispatchGenerateDraft(job));
+            out.putIfAbsent("status", V7DraftRunner.STATUS_COMPLETE);
+            return out;
+        }
+        return v7DraftRunner.start(job, draftRunExecutor);
+    }
+
     private <T> T inTenantTx(String tenantId, java.util.function.Supplier<T> work) {
         java.util.function.Supplier<T> withTenant = () -> {
             if (tenantId != null) {

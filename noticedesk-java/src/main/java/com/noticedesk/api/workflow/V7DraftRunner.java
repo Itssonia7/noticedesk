@@ -41,7 +41,11 @@ import java.util.function.Supplier;
  *       the cost so far, nothing half-written is stored, and the request ends with HTTP 422 whose
  *       {@code error.message} is the reason (the website shows it). There is no fallback to the one-shot path.</li>
  * </ol>
- * The run is synchronous: the website awaits this POST and does not poll a status (see apps/web/lib/api.ts).
+ * The website starts a run with {@link #start}: the row is created (at most one {@code generating} row per notice,
+ * enforced by a unique index, V36, so a second click is a 409 and never a second paid run), the run continues on the
+ * {@link DraftRunExecutor} and the POST answers 202 at once; the website polls {@code GET /v1/drafts/{id}/status}.
+ * {@link #run} is the same run done synchronously (tests, tools). A run left {@code generating} by a server restart
+ * is set to {@code failed} at startup ({@link #failOrphanedRuns}).
  */
 @Slf4j
 @Service
@@ -78,18 +82,108 @@ public class V7DraftRunner {
         this.tx = tx;
     }
 
-    /** Same job map and result map as {@link WorkflowDispatcher#dispatchGenerateDraft}. */
+    /** Same job map and result map as {@link WorkflowDispatcher#dispatchGenerateDraft}; the whole run on this thread. */
     public Map<String, Object> run(Map<String, Object> job) {
         UUID tenantId = UUID.fromString((String) job.get("tenant_id"));
         UUID noticeId = UUID.fromString((String) job.get("notice_id"));
-        UUID matterId = UUID.fromString((String) job.get("matter_id"));
         String userId = (String) job.get("user_id");
 
         // 1. the row exists before any model call, so whatever happens it ends in a clear state
-        Map<String, Object> created = inTx(tenantId, () -> createGeneratingRow(tenantId, matterId, noticeId, userId, job));
+        Map<String, Object> created = createRowOrConflict(tenantId, noticeId, job);
         UUID draftId = (UUID) created.get("draft_id");
         int version = (int) created.get("version");
         log.info("v7_draft_started draft_id={} notice_id={} version={} tenant={}", draftId, noticeId, version, tenantId);
+        String problem = preflightProblem(job);
+        if (problem != null) throw fail(tenantId, userId, noticeId, draftId, version, problem, BigDecimal.ZERO);
+        return execute(job, draftId, version);
+    }
+
+    /**
+     * Starts the run and returns at once: the {@code generating} row is created (409 when the notice already has a
+     * run in progress), the pre-flight checks run (a problem fails the row at zero cost and answers 422), and the
+     * model work continues on {@code executor} as the caller. Returns {@code draftId}, {@code version} and
+     * {@code status = generating}.
+     */
+    public Map<String, Object> start(Map<String, Object> job, DraftRunExecutor executor) {
+        UUID tenantId = UUID.fromString((String) job.get("tenant_id"));
+        UUID noticeId = UUID.fromString((String) job.get("notice_id"));
+        String userId = (String) job.get("user_id");
+
+        Map<String, Object> created = createRowOrConflict(tenantId, noticeId, job);
+        UUID draftId = (UUID) created.get("draft_id");
+        int version = (int) created.get("version");
+        log.info("v7_draft_started draft_id={} notice_id={} version={} tenant={} (background)", draftId, noticeId, version, tenantId);
+        String problem = preflightProblem(job);
+        if (problem != null) throw fail(tenantId, userId, noticeId, draftId, version, problem, BigDecimal.ZERO);
+
+        com.noticedesk.api.security.AuthClaims caller = com.noticedesk.api.security.TenantContextHolder.get();
+        com.noticedesk.api.security.AuthClaims claims = caller != null && tenantId.toString().equals(caller.tenantId())
+                ? caller : new com.noticedesk.api.security.AuthClaims(userId, tenantId.toString(), null);
+        try {
+            executor.submit(claims, () -> {
+                try {
+                    execute(job, draftId, version);
+                } catch (AppException e) {
+                    // already recorded on the row (failed, with the reason the website shows)
+                    log.info("v7_draft_background_failed draft_id={} reason={}", draftId, e.getMessage());
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            throw fail(tenantId, userId, noticeId, draftId, version,
+                    "Too many drafts are being generated at the moment; no model call was made. Try again in a few minutes.",
+                    BigDecimal.ZERO);
+        }
+        Map<String, Object> out = new HashMap<>();
+        out.put("draftId", draftId.toString());
+        out.put("version", version);
+        out.put("status", STATUS_GENERATING);
+        return out;
+    }
+
+    /**
+     * Checks made before any model call (models configured and priced, OCR not the stub, the catalogue loaded); the
+     * first problem found as the partner-facing reason, or null. Empty here; see the checks registered with
+     * {@link #addPreflightCheck}.
+     */
+    String preflightProblem(Map<String, Object> job) {
+        for (java.util.function.Function<Map<String, Object>, String> check : preflightChecks) {
+            String problem = check.apply(job);
+            if (problem != null && !problem.isBlank()) return problem;
+        }
+        return null;
+    }
+
+    private final List<java.util.function.Function<Map<String, Object>, String>> preflightChecks = new ArrayList<>();
+
+    /** Adds a pre-flight check (returns the problem, or null when fine). */
+    public void addPreflightCheck(java.util.function.Function<Map<String, Object>, String> check) {
+        if (check != null) preflightChecks.add(check);
+    }
+
+    /** The generating row, or a 409 when the notice already has a run in progress (unique index, V36). */
+    private Map<String, Object> createRowOrConflict(UUID tenantId, UUID noticeId, Map<String, Object> job) {
+        UUID matterId = UUID.fromString((String) job.get("matter_id"));
+        String userId = (String) job.get("user_id");
+        try {
+            return inTx(tenantId, () -> createGeneratingRow(tenantId, matterId, noticeId, userId, job));
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            List<UUID> running = inTx(tenantId, () -> jdbc.queryForList(
+                    "SELECT draft_id FROM drafts WHERE notice_id = :nid AND status = 'generating' AND tenant_id = CAST(:tid AS uuid)",
+                    Map.of("nid", noticeId, "tid", tenantId.toString()), UUID.class));
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("notice_id", noticeId.toString());
+            if (!running.isEmpty()) details.put("draft_id", running.get(0).toString());
+            details.put("status", STATUS_GENERATING);
+            throw new AppException("A draft is already being generated for this notice. Wait for it to finish; no second "
+                    + "run was started.", "draft_in_progress", 409, details);
+        }
+    }
+
+    /** The model work and the stored result of a run whose row exists; throws the 422 of {@link #fail} on failure. */
+    Map<String, Object> execute(Map<String, Object> job, UUID draftId, int version) {
+        UUID tenantId = UUID.fromString((String) job.get("tenant_id"));
+        UUID noticeId = UUID.fromString((String) job.get("notice_id"));
+        String userId = (String) job.get("user_id");
 
         DraftOutcome outcome;
         try {
@@ -123,6 +217,17 @@ public class V7DraftRunner {
         DraftingPipelineResult r = outcome.restored();
         log.info("v7_draft_complete draft_id={} version={} sections={} cost_inr={}", draftId, version,
                 r.draft().sections().size(), outcome.spentInr());
+        if (auditService != null) {
+            try {
+                inTx(tenantId, () -> {
+                    auditService.emit(tenantId.toString(), userId, "draft.generated", "drafts", draftId.toString(), null,
+                            Map.of("notice_id", noticeId.toString(), "version", version), 1);
+                    return null;
+                });
+            } catch (RuntimeException e) {
+                log.warn("v7_draft_audit_failed draft_id={}: {}", draftId, e.getMessage());
+            }
+        }
         Map<String, Object> out = new HashMap<>();
         out.put("draftId", draftId.toString());
         out.put("version", version);
@@ -323,6 +428,40 @@ public class V7DraftRunner {
         details.put("status", STATUS_FAILED);
         details.put("failure_reason", why);
         return new AppException(why, "draft_failed", 422, details);
+    }
+
+    /** The reason stored on a run the server stopped in the middle of (restart or crash). */
+    public static final String ORPHANED_REASON = "The server restarted while this draft was being generated, so the run "
+            + "stopped part-way. Nothing was saved from it; the model calls made before the restart may have been billed. "
+            + "Generate the draft again.";
+
+    /**
+     * Marks every {@code generating} row failed with {@link #ORPHANED_REASON}: called once at startup, when no run can
+     * be in progress (one server instance). Per tenant, because drafts is row-level secured.
+     */
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    public void failOrphanedRunsAtStartup() {
+        try {
+            int n = failOrphanedRuns();
+            if (n > 0) log.warn("v7_draft_startup: {} draft run(s) left generating by the previous server marked failed", n);
+        } catch (RuntimeException e) {
+            log.warn("v7_draft_startup: could not check for orphaned draft runs: {}", e.getMessage());
+        }
+    }
+
+    public int failOrphanedRuns() {
+        int total = 0;
+        for (UUID tenantId : jdbc.queryForList("SELECT tenant_id FROM tenants", Map.of(), UUID.class)) {
+            Integer n = inTx(tenantId, () -> jdbc.update("""
+                    UPDATE drafts SET status = 'failed', failure_reason = :reason
+                    WHERE status = 'generating' AND tenant_id = CAST(:tid AS uuid)
+                    """, Map.of("reason", ORPHANED_REASON, "tid", tenantId.toString())));
+            if (n != null && n > 0) {
+                log.warn("v7_draft_orphans_failed tenant={} rows={}", tenantId, n);
+                total += n;
+            }
+        }
+        return total;
     }
 
     // ------------------------------------------------------------------ helpers
