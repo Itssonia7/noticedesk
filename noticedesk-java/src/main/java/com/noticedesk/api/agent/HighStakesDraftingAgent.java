@@ -104,15 +104,14 @@ public class HighStakesDraftingAgent {
             NoticeCallBudget budget
     ) {
         String model = properties.getLlm() != null ? properties.writerModel("high_stakes", properties.getLlm().getModelHighStakes()) : null;
-        if (model == null || model.isBlank()) {
-            throw new IllegalStateException("LLM_MODEL_HIGH_STAKES is not configured. Set environment variable LLM_MODEL_HIGH_STAKES.");
-        }
-
-        // LLM_PROVIDER_HIGH_STAKES when set, else the primary provider
+        // LLM_PROVIDER_HIGH_STAKES when set, else the primary provider; the stub needs no model
         String provider = properties.getLlm().providerForAgent("high_stakes");
         if ("stub".equalsIgnoreCase(provider) || llmFactory == null) {
             log.info("HighStakesDraftingAgent running in stub mode");
             return stubResult();
+        }
+        if (model == null || model.isBlank()) {
+            throw new IllegalStateException("LLM_MODEL_HIGH_STAKES is not configured. Set environment variable LLM_MODEL_HIGH_STAKES.");
         }
 
         Map<String, Object> payload = new LinkedHashMap<>();

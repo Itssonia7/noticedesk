@@ -41,7 +41,7 @@ public class LlmFactory {
      */
     public LlmProvider getLlmForAgent(String agentName) {
         String providerName = properties.getLlm().providerForAgent(agentName);
-        if ("matching".equals(agentName)) {
+        if ("matching".equals(agentName) && !"stub".equals(providerName)) {
             String matchingModel = properties.getLlm().getModelMatching();
             if (matchingModel == null || matchingModel.isBlank()) {
                 throw new LlmException("LLM_MODEL_MATCHING environment variable or noticedesk.llm.model-matching property is empty");
@@ -61,7 +61,7 @@ public class LlmFactory {
             }
         }
         String model = properties.modelForAgent(agentName, providerName);
-        if ("matching".equals(agentName) && (model == null || model.isBlank())) {
+        if ("matching".equals(agentName) && !"stub".equals(providerName) && (model == null || model.isBlank())) {
             throw new LlmException("LLM_MODEL_MATCHING environment variable or noticedesk.llm.model-matching property is empty");
         }
         return getOrCreate(providerName, model);

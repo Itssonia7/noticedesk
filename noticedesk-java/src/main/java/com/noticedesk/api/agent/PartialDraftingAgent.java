@@ -132,15 +132,15 @@ public class PartialDraftingAgent {
         String model = properties.getLlm() != null
                 ? properties.writerModel(agentKey, highStakes ? properties.getLlm().getModelHighStakes() : properties.getLlm().getModelPartialDrafting())
                 : null;
-        if (model == null || model.isBlank()) {
-            String env = highStakes ? "LLM_MODEL_HIGH_STAKES" : "LLM_MODEL_PARTIAL_DRAFTING";
-            throw new IllegalStateException(env + " is not configured. Set environment variable " + env + ".");
-        }
-
+        // the stub provider needs no model (canned answer, nothing billed)
         String provider = properties.getLlm().providerForAgent(agentKey);
         if ("stub".equalsIgnoreCase(provider) || llmFactory == null) {
             log.info("{} running in stub mode", label);
             return stubResult(issue);
+        }
+        if (model == null || model.isBlank()) {
+            String env = highStakes ? "LLM_MODEL_HIGH_STAKES" : "LLM_MODEL_PARTIAL_DRAFTING";
+            throw new IllegalStateException(env + " is not configured. Set environment variable " + env + ".");
         }
 
         Map<String, Object> userPayload = new LinkedHashMap<>();

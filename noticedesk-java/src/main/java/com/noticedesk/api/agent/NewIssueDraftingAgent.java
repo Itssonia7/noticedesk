@@ -138,14 +138,14 @@ public class NewIssueDraftingAgent {
         String model = properties.getLlm() != null
                 ? properties.writerModel(agentKey, highStakes ? properties.getLlm().getModelHighStakes() : properties.getLlm().getModelNewIssue())
                 : null;
-        if (model == null || model.isBlank()) {
-            String env = highStakes ? "LLM_MODEL_HIGH_STAKES" : "LLM_MODEL_NEW_ISSUE";
-            throw new IllegalStateException(env + " is not configured. Set environment variable " + env + ".");
-        }
-
+        // the stub provider needs no model (canned answer, nothing billed)
         if ("stub".equalsIgnoreCase(provider) || llmFactory == null) {
             log.info("{} running in stub mode", label);
             return stubResult(issue);
+        }
+        if (model == null || model.isBlank()) {
+            String env = highStakes ? "LLM_MODEL_HIGH_STAKES" : "LLM_MODEL_NEW_ISSUE";
+            throw new IllegalStateException(env + " is not configured. Set environment variable " + env + ".");
         }
 
         // The notice context is identical for every issue of the notice: sent first as a cacheable block.

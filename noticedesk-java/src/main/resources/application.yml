@@ -275,6 +275,12 @@ noticedesk:
         output-per-million: 75.0
         cache-read-per-million: 1.50
         cache-write-per-million: 18.75
+      # the stub AI provider (LLM_PROVIDER_PRIMARY=stub, the free rehearsal): canned answers, nothing billed
+      "stub-model":
+        input-per-million: 0.0
+        output-per-million: 0.0
+        cache-read-per-million: 0.0
+        cache-write-per-million: 0.0
       # the local OCR provider's engines (OCR_PROVIDER=local): nothing is sent anywhere, the "ocr" step costs 0
       "pdfbox":
         input-per-million: 0.0

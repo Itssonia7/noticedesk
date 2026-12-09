@@ -294,7 +294,30 @@ public class V7DraftPipelineService {
         DraftCheckResult residual = residualFlag(n);
         if (residual != null) result = withExtraChecks(result, List.of(residual));
         DraftingPipelineResult restored = restore(result, n::restore);
+        if (stubRun()) restored = labelledAsStub(restored);
         return new DraftOutcome(n, result, restored, budget.spentInr());
+    }
+
+    /** The first line of the partner note of a draft made on the stub provider (rehearsal output, not a reply). */
+    public static final String STUB_NOTE = "STUB OUTPUT - NOT A REAL DRAFT. Made with the stub AI provider "
+            + "(LLM_PROVIDER_PRIMARY=stub): canned answers, no model call, nothing billed. For rehearsing the website only; "
+            + "never send it.";
+
+    /** True when every model the run could use is the stub provider (the free rehearsal). */
+    boolean stubRun() {
+        return properties != null && !com.noticedesk.api.service.ocr.OcrFactory.realLlmConfigured(properties);
+    }
+
+    static DraftingPipelineResult labelledAsStub(DraftingPipelineResult r) {
+        if (r == null || r.draft() == null) return r;
+        GeneratedDraft d = r.draft();
+        String note = d.internalPartnerNote() != null && !d.internalPartnerNote().isBlank()
+                ? STUB_NOTE + "\n\n" + d.internalPartnerNote() : STUB_NOTE;
+        GeneratedDraft labelled = new GeneratedDraft(d.sections(), note, d.clientSummary(), d.promptVersion(), d.model(),
+                d.providerName(), d.inputTokens(), d.outputTokens());
+        return new DraftingPipelineResult(labelled, r.citations(), r.citationSummary(), r.ragHitCount(), r.diskCacheHitCount(),
+                r.opusCallCount(), r.totalInputTokens(), r.totalOutputTokens(), r.stopReason(), r.paragraphSourceMap(),
+                r.checkResults(), r.aiIssueSections(), r.checkContext());
     }
 
     private static DraftRunFailedException failed(String reason, NoticeCallBudget budget, PreparedNotice n, Throwable cause) {

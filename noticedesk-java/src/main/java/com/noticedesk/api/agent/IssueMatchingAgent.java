@@ -483,7 +483,9 @@ public class IssueMatchingAgent {
         }
 
         LlmProvider llm = llmFactory.getLlmForAgent("matching");
-        String modelName = properties.getLlm().getModelMatching();
+        // the stub provider answers with a canned result under its own (zero-priced) model name
+        String modelName = "stub".equalsIgnoreCase(properties.getLlm().providerForAgent("matching"))
+                ? com.noticedesk.api.service.llm.StubLlmProvider.MODEL : properties.getLlm().getModelMatching();
 
         String promptTemplate = loadPromptTemplate();
         String noticePart = "NOTICE TYPE FROM TRIAGE: " + noticeType + "\n\nFULL NOTICE OCR TEXT:\n" + fullOcrText;
