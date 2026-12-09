@@ -98,7 +98,8 @@ class V7PdfPipelineRunnerOfflineTest {
         p.getLlm().getGemini().setApiKey("test-key-not-real");
         OcrProvider provider = new OcrFactory(p).getPrimaryProvider();
         assertEquals("gemini", provider.getName());
-        assertEquals("stub", new OcrFactory(new AppProperties()).getPrimaryProvider().getName());
+        // the app's default OCR is local (no network); it used to be the stub
+        assertEquals("local", new OcrFactory(new AppProperties()).getPrimaryProvider().getName());
     }
 
     @Test
