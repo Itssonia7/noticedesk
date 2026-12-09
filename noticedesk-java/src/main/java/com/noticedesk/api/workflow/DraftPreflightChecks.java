@@ -46,15 +46,55 @@ public class DraftPreflightChecks {
         this(runner, properties, usage, null, null, null);
     }
 
+    /** The issue-card catalogue the matcher reads; absent in narrow unit tests. */
+    private com.noticedesk.api.service.matching.CatalogueService catalogue;
+
+    @Autowired(required = false)
+    public void setCatalogue(com.noticedesk.api.service.matching.CatalogueService catalogue) {
+        this.catalogue = catalogue;
+    }
+
     @PostConstruct
     void register() {
         // every model the run could use is set and priced (no silent fall-back to ANTHROPIC_MODEL)
         runner.addPreflightCheck(job -> V7ModelPreflight.message(properties, usage));
         // never draft with a real model on the OCR stub's canned text
         runner.addPreflightCheck(this::stubOcrProblem);
+        // no cards to match against: say so, with the counts and how to load them, before any call
+        runner.addPreflightCheck(job -> emptyCatalogueProblem());
         String startup = V7ModelPreflight.message(properties, usage);
         if (startup != null) log.warn("draft_preflight: {}", startup);
         if (ocrFactory != null && ocrFactory.stubOcrRefusal() != null) log.warn("draft_preflight: {}", ocrFactory.stubOcrRefusal());
+    }
+
+    /**
+     * The reason to stop when the matcher would see no issue card at all (it used to fail later with a message about
+     * the shortlist title pass), with the cards on file by status and how to load the catalogue; null when cards are
+     * available.
+     */
+    String emptyCatalogueProblem() {
+        if (catalogue == null) return null;
+        if (!catalogue.getActiveCards().isEmpty() || !catalogue.learnedCardsForMatching().isEmpty()) return null;
+        String counts = "none on file";
+        if (jdbc != null) {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT status, COUNT(*)::int AS n FROM issue_cards GROUP BY status ORDER BY status", Map.of());
+            if (!rows.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                for (Map<String, Object> r : rows) {
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append(r.get("status")).append(' ').append(r.get("n"));
+                }
+                counts = sb.toString();
+            }
+        }
+        boolean draftOnly = counts.contains("draft") && !counts.contains("active");
+        return "The draft was not started: no active issue cards are loaded, so the notice cannot be matched (issue cards "
+                + "on file by status: " + counts + "). Load the firm's catalogue: set PRIVATE_SEED_DIR to the folder with "
+                + "cards/, templates/ and stage_templates/, start the backend with SPRING_PROFILES_ACTIVE=private-seed, and "
+                + "check that SELECT status, COUNT(*) FROM issue_cards GROUP BY status shows active cards"
+                + (draftOnly ? " (draft cards are used only with ALLOW_DRAFT_CARDS=true, for development)" : "")
+                + ". No model call was made (cost INR 0).";
     }
 
     /** The OCR stub configured, or the notice's text produced by it, while a real model provider is configured. */
