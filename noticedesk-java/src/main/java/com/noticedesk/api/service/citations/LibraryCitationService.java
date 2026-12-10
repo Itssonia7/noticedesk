@@ -54,7 +54,7 @@ public class LibraryCitationService {
         return store;
     }
 
-    OffsetDateTime now() {
+    public OffsetDateTime now() {
         return OffsetDateTime.now(clock);
     }
 

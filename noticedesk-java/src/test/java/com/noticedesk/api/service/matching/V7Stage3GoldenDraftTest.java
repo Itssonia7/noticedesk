@@ -116,23 +116,25 @@ class V7Stage3GoldenDraftTest {
                 null, null, null));
     }
 
-    // ------------------------------------------------------------------ template citations are verified (base step 7)
+    // ------------------------------------------------------------------ template citations (phase A2: stored library result)
 
     /**
-     * Citations inside a filled template go through the same IndianKanoon check as AI citations, in the same call, so the
-     * per-draft call cap covers both; a citation the cap left unchecked is NOT_CHECKED and fails the blocking check
-     * CHECK_TEMPLATE_CITATIONS_VERIFIED. Before, template citations were never sent to the check. Also: the demand lines
-     * read from the notice by code are checked, and the result carries the context for re-checking edited text.
+     * Phase A2 replaced the base step 7 rule ("template citations go to IndianKanoon in the same call as the AI citations
+     * and an unchecked one blocks"; the 10 December live run spent the whole cap on statutes and circulars): a template
+     * citation is NEVER searched during a draft. With no library result yet, the two template cases are listed in ONE
+     * grouped warning "not yet verified in the library" (no blocking finding, no cost); a stored not_found result is a
+     * blocking library finding. The demand lines are still checked and the context for re-checking edited text is kept.
      */
     @Test
-    void templateCitationsAreVerifiedWithinTheCallCapAndAnUncheckedOneBlocks() throws Exception {
+    void templateCitationsAreNeverSearched_unverifiedOnesAreOneGroupedWarning_andAStoredNotFoundBlocks() throws Exception {
         NoticeFacts n = loadNotice("notice_07_partial_novel_machinery.json");
-        fill.registerInMemoryTemplate(new ReplyTemplate(
+        com.noticedesk.api.model.matching.ReplyTemplate tpl = new ReplyTemplate(
                 "TPL-006", 2, "CARD-006", LocalDate.of(2017, 7, 1), LocalDate.of(2099, 12, 31), "draft",
                 List.of(new TemplateBlock("BLK-006-06B", 6, "<p>Synthetic submission relying on Synthetic Traders v Union of India"
                         + " and Example Industries v State of Gujarat.</p>",
                         List.of("Synthetic Traders v Union of India", "Example Industries v State of Gujarat"), null)),
-                List.of(), List.of(), "Synthetic summary.", List.of(), null, null, null));
+                List.of(), List.of(), "Synthetic summary.", List.of(), null, null, null);
+        fill.registerInMemoryTemplate(tpl);
         Map<String, List<Integer>> paraMap = Map.of("record", List.of(1), "issue", List.of(2, 3, 4), "demand", List.of(5), "directions", List.of(6));
         mockStage1(n, paraMap, List.of("2", "3", "4"), "synthetic", "full", List.of("CARD-006"));
         props.getCitation().setMaxCallsPerDraft(1);
@@ -140,20 +142,45 @@ class V7Stage3GoldenDraftTest {
 
         DraftingPipelineResult result = pipeline.runPipeline(inputFor(n));
 
-        verify(ikClient, times(1)).search(anyString(), anyString());   // the cap of 1 holds across template citations
-        Map<String, String> status = new HashMap<>();
-        result.citations().forEach(c -> status.put(c.caseName(), c.status() + ":" + c.details()));
-        assertTrue(status.get("Example Industries v State of Gujarat").startsWith("NOT_CHECKED:IK call cap reached"), status.toString());
+        verify(ikClient, never()).search(anyString(), anyString());   // no template citation is searched
+        assertEquals(0, result.citationSummary().get("ik_calls"));
+        DraftCheckResult pending = result.checkResults().stream()
+                .filter(c -> "CHECK_LIBRARY_CITATIONS_PENDING".equals(c.checkName())).findFirst().orElseThrow();
+        assertFalse(pending.passed());
+        assertEquals(2, ((List<?>) pending.details().get("citations")).size(), pending.details().toString());
+        var pendingFindings = com.noticedesk.api.service.findings.DraftFindings.fromChecks(List.of(pending));
+        assertEquals(1, pendingFindings.size(), "one grouped finding, not one per citation");
+        assertFalse(pendingFindings.get(0).blocking());
         DraftCheckResult tc = result.checkResults().stream()
                 .filter(c -> "CHECK_TEMPLATE_CITATIONS_VERIFIED".equals(c.checkName())).findFirst().orElseThrow();
-        assertFalse(tc.passed());
-        assertEquals(2, ((List<?>) tc.details().get("unverified")).size(), tc.details().toString());
-        assertTrue(com.noticedesk.api.service.findings.DraftFindings.fromChecks(List.of(tc)).stream()
-                .allMatch(com.noticedesk.api.service.findings.DraftFinding::blocking));
+        assertTrue(tc.passed(), "an unchecked library citation does not block");
 
         assertTrue(result.checkResults().stream().anyMatch(c -> "CHECK_DEMAND_LINES_ANSWERED".equals(c.checkName())));
         assertEquals("Section 73", result.checkContext().get(V7DraftingPipelineService.CTX_NOTICE_SECTION));
         assertFalse(((List<?>) result.checkContext().get(V7DraftingPipelineService.CTX_ISSUES)).isEmpty());
+
+        // the library holds a stored not_found for one of them: a blocking library finding, still no search
+        var store = new com.noticedesk.api.service.citations.InMemoryLibraryCitationStore();
+        var library = new com.noticedesk.api.service.citations.LibraryCitationService(store);
+        library.sync(List.of(tpl));
+        var rec = store.list(null, "case_law", null, false).stream()
+                .filter(c -> c.citationText().startsWith("Example Industries")).findFirst().orElseThrow();
+        store.update(rec.withSearchResult("not_found", null, null, null, null, null,
+                "No judgment with this case name among the 0 hit(s) for \"Example Industries v State of Gujarat\"", 2, library.now()));
+        pipeline.setLibraryCitationService(library);
+        mockStage1(n, paraMap, List.of("2", "3", "4"), "synthetic", "full", List.of("CARD-006"));
+
+        DraftingPipelineResult withLibrary = pipeline.runPipeline(inputFor(n));
+
+        verify(ikClient, never()).search(anyString(), anyString());
+        DraftCheckResult blocked = withLibrary.checkResults().stream()
+                .filter(c -> "CHECK_TEMPLATE_CITATIONS_VERIFIED".equals(c.checkName())).findFirst().orElseThrow();
+        assertFalse(blocked.passed());
+        assertEquals(1, ((List<?>) blocked.details().get("unverified")).size(), blocked.details().toString());
+        var f = com.noticedesk.api.service.findings.DraftFindings.fromChecks(List.of(blocked));
+        assertTrue(f.get(0).blocking());
+        assertTrue(f.get(0).message().contains("library entry: card CARD-006, template TPL-006 version 2"), f.get(0).message());
+        assertTrue(f.get(0).message().contains("fix it in the library entry or have a partner verify it"), f.get(0).message());
     }
 
     // ------------------------------------------------------------------ notice_07: capital goods ITC (partial)

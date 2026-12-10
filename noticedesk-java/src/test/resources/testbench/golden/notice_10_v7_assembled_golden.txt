@@ -116,6 +116,9 @@ Stage 3 Notes:
   * Total demand reconciliation: the notice states no total; the demand lines read from the notice add up to Rs 15,00,000 (Tax Rs 15,00,000). The reply prints the computed figure, marked to confirm.
   * Code defect checks: limitation_73=ok (not applicable: not a Section 73 SCN); premature_74=ok (not applicable: not a Section 74 SCN); din=cannot_test (issuing authority not stated in the header); signature=ok (no blank signature block in the last 25 lines); drc01a_reply_time=ok (not applicable: not a DRC-01A).
   * Citation Reckitt Benckiser India Pvt Ltd v. Union of India (Delhi High Court, 2024): VERIFIED - Matched IndianKanoon judgment: Reckitt Benckiser India Private Limited vs Union Of India on 29 January, 2024
+  * Citations block: case law 1.
+  * Citations block: AI-written case law by search result: VERIFIED 1.
+  * Citations block: IndianKanoon searches in this run: 1, cost Rs 0.00 (only AI-written case law is searched).
   * Issue #1 strength note: Defence rests on (i) the absence of a stated computation period and method, (ii) the gap between the 2017 rate change and FY 2022-23, and (iii) the prospective operation of Section 171(3A). Cost data justifying the base price revision is the critical evidence; without it the defence is weak on merits. Partner to verify jurisdiction: anti-profiteering functions were transferred to the Competition Commission of India from 01-12-2022, while this notice is issued in the name of the National Anti-Profiteering Authority on 05-06-2023.
 Code Quality Check Results & Flags:
 Check Name | Status | Severity | Details

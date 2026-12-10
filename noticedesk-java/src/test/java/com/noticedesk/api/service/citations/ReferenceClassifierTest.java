@@ -182,6 +182,8 @@ class ReferenceClassifierTest {
         assertEquals("case_law:pradeep goyal v union india", key(PRADEEP_GOYAL));
         assertEquals("advance_ruling:kaveri exports", key(KAVERI));
         assertNotEquals(key("Section 16(4)"), key("Section 16(2)"));
+        assertEquals(key("Section 16(4), CGST Act"), key("Sec. 16(4) of the CGST Act, 2017"));
+        assertEquals(key("Section 16(4), CGST Act"), key("u/s 16(4) of CGST Act"));
         assertTrue(key("Section 75(4)").startsWith("statute:"));
     }
 

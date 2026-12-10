@@ -121,7 +121,9 @@ Stage 3 Notes:
   * Issue #2: defect added by code check din (central-tax document dated 22.10.2023: no DIN line, on/after 08.11.2019); card NDK-141.
   * Issue #2 (full): no usable template, written by the new-issue writer.
   * Issue #2: new-issue writer returned no usable output; left to the partner (write manually).
-  * Template citation CIT-001: NOT_CHECKED - template cites a catalogue id with no case name; it cannot be verified
+  * Citations block: other reference 1.
+  * Citations block: 1 official reference(s) (statutes, notifications, circulars ...) listed, not searched.
+  * Citations block: IndianKanoon searches in this run: 0, cost Rs 0.00 (only AI-written case law is searched).
 Code Quality Check Results & Flags:
 Check Name | Status | Severity | Details
 CHECK_ALL_SECTIONS_PRESENT | PASS | block | {missing_sections=[], total_sections=15}

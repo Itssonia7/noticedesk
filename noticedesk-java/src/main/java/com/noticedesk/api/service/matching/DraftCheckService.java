@@ -488,6 +488,9 @@ public class DraftCheckService {
     }
 
     /**
+     * Re-check of a draft made BEFORE phase A2 (its check context lists template citation names, not library entries);
+     * since phase A2 the pipeline uses {@link com.noticedesk.api.service.citations.DraftCitationReport#templateCheck}
+     * (stored one-time library results, no search) and the re-check only passes case law here.
      * Citations that came from filled templates (block): every one must be VERIFIED. NOT_CHECKED (no token, the
      * per-draft IndianKanoon call cap or the cost cap reached, an API error) counts as unverified and fails, and so do
      * VERIFIED_PARTIAL and NOT_FOUND (a template citation is never removed from CA text by code; the partner fixes it).

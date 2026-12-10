@@ -253,6 +253,13 @@ public final class ReferenceClassifier {
             if (!id.isBlank()) return r.refClass().code() + ":" + id;
         }
         String t = DATED.matcher(r.text()).replaceAll(" ").toLowerCase(Locale.ROOT);
+        if (r.refClass() == ReferenceClass.STATUTE) {
+            // "Sec. 16(4) of the CGST Act, 2017" == "Section 16(4), CGST Act"
+            t = t.replaceAll("\\bu\\s*/\\s*s\\.?\\s*|\\bsecs?\\.?\\s*(?=\\(?\\d)|\\bs\\.\\s*(?=\\d)", "section ")
+                    .replaceAll("\\br\\.\\s*(?=\\d)", "rule ")
+                    .replaceAll("\\b(?:of|the|under)\\b", " ")
+                    .replaceAll("(?<![/\\d])\\b(?:19|20)\\d{2}\\b(?![/\\d])", " ");
+        }
         t = t.replaceAll("\\bno\\.?\\s*", " ").replaceAll("[^a-z0-9/()\\- ]", " ").replaceAll("\\s+", " ").trim();
         return r.refClass().code() + ":" + t;
     }

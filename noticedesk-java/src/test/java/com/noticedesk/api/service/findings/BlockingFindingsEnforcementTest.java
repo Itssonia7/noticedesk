@@ -131,7 +131,7 @@ class BlockingFindingsEnforcementTest {
         return out;
     }
 
-    private Map<String, Object> ctx(List<MatchedIssue> issues, List<String> templateCitations) {
+    private Map<String, Object> ctx(List<MatchedIssue> issues, List<?> templateCitations) {
         Map<String, Object> c = new LinkedHashMap<>();
         c.put(V7DraftingPipelineService.CTX_NOTICE_SECTION, "Section 73");
         c.put(V7DraftingPipelineService.CTX_STAGE, "scn_73");
@@ -297,6 +297,52 @@ class BlockingFindingsEnforcementTest {
         AppException e = exportRefused(d, "CHECK_TEMPLATE_CITATIONS_VERIFIED");
         assertTrue(e.getDetails().toString().contains("so it is unverified"), e.getDetails().toString());
         blocksThenAdminOverride(d, "CHECK_TEMPLATE_CITATIONS_VERIFIED");
+    }
+
+    /** A template citation entry of the check context as the pipeline stores it since phase A2. */
+    private static Map<String, Object> libraryEntry(String text, String refClass, String status) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("text", text);
+        m.put("class", refClass);
+        m.put("status", status);
+        m.put("card_id", "CARD-SYN-1");
+        m.put("template_id", "TPL-SYN-1");
+        m.put("template_version", 1);
+        m.put("reason", "No judgment with this case name among the 0 hit(s)");
+        return m;
+    }
+
+    @Test
+    void aLibraryCaseStoredAsNotFoundBlocksUntilItIsRemovedFromTheText() throws Exception {
+        Map<Integer, String> bad = cleanText();
+        bad.put(6, "<p>The conditions of Section 16 are met (Example Industries v State of Gujarat).</p>");
+        List<VerifiedCitation> cites = List.of(citation("Example Industries v State of Gujarat", "NOT_FOUND", "library: not_found"));
+        Map<String, Object> ctx = ctx(List.of(issue(1, 120000.0)),
+                List.of(libraryEntry("Example Industries v State of Gujarat", "case_law", "not_found")));
+        blocksThenFixedByEdit("CHECK_TEMPLATE_CITATIONS_VERIFIED", bad, t -> {
+            t.put(6, "<p>The conditions of Section 16 are met.</p>");
+            return t;
+        }, ctx, cites);
+        UUID d = draft(bad, ctx, cites);
+        AppException e = exportRefused(d, "CHECK_TEMPLATE_CITATIONS_VERIFIED");
+        assertTrue(e.getDetails().toString().contains("fix it in the library entry or have a partner verify it"), e.getDetails().toString());
+    }
+
+    @Test
+    void aLibraryCaseNotYetVerified_aStatute_andAnOldDraftsStatuteNeverBlock() throws Exception {
+        Map<Integer, String> text = cleanText();
+        text.put(6, "<p>Section 75(4) requires a hearing (Example Industries v State of Gujarat).</p>");
+        List<VerifiedCitation> cites = List.of(citation("Example Industries v State of Gujarat", "NOT_CHECKED", "library: unchecked"));
+        UUID d = draft(text, ctx(List.of(issue(1, 120000.0)), List.of(
+                libraryEntry("Example Industries v State of Gujarat", "case_law", "unchecked"),
+                libraryEntry("Section 75(4)", "statute", "not_searchable"))), cites);
+        exportAllowed(d);
+
+        // a draft made before phase A2 listed a statute as a template citation, NOT_FOUND after a case-law search:
+        // the re-check no longer turns it into a blocking finding
+        UUID old = draft(text, ctx(List.of(issue(1, 120000.0)), List.of("Section 75(4)")),
+                List.of(citation("Section 75(4)", "NOT_FOUND", "No judgment with this case name among the 0 hit(s)")));
+        exportAllowed(old);
     }
 
     @Test

@@ -3,6 +3,12 @@ package com.noticedesk.api.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.noticedesk.api.agent.AssumedFact;
 import com.noticedesk.api.agent.CitationVerificationAgent;
+import com.noticedesk.api.service.citations.DraftCitationReport;
+import com.noticedesk.api.service.citations.LibraryCitation;
+import com.noticedesk.api.service.citations.LibraryCitationService;
+import com.noticedesk.api.service.citations.ReferenceClass;
+import com.noticedesk.api.service.citations.ReferenceClassifier;
+import com.noticedesk.api.service.citations.TemplateCitationExtractor;
 import com.noticedesk.api.agent.CitationVerificationAgent.CitationVerificationResult;
 import com.noticedesk.api.agent.CitationVerificationAgent.VerifiedCitation;
 import com.noticedesk.api.agent.DraftingAgent.DraftSection;
@@ -163,6 +169,14 @@ public class V7DraftingPipelineService {
 
     /** The learned library: every new-issue writer output for an issue with no card is saved there; null skips it. */
     private LearnedLibrary learnedLibrary;
+
+    /** Stored one-time results of the template citations; null = every template case citation "not yet verified". */
+    private LibraryCitationService libraryCitationService;
+
+    @Autowired(required = false)
+    public void setLibraryCitationService(LibraryCitationService libraryCitationService) {
+        this.libraryCitationService = libraryCitationService;
+    }
 
     @Autowired(required = false)
     public void setLearnedLibrary(LearnedLibrary learnedLibrary) {
@@ -509,49 +523,45 @@ public class V7DraftingPipelineService {
             }
         }
 
-        // ---- Stage 3: citation check on every AI citation (each case / provision once), at most
-        //      matching.citations.max-per-issue cases per issue (the rest NOT_CHECKED, never sent)
+        // ---- Stage 3: citation check. Every reference is classified first (ReferenceClassifier, no model call). Only
+        //      CASE LAW written by the AI writers is searched on IndianKanoon (each case once, at most
+        //      matching.citations.max-per-issue cases per issue; the rest NOT_CHECKED, never sent). Advance rulings and
+        //      official references (statutes, notifications, circulars ...) are never searched. Template citations are
+        //      never searched during a draft: their stored library result is used (LibraryCitationService).
         List<RawAiCitation> rawCitations = new ArrayList<>();
         aiOutputs.forEach(o -> rawCitations.addAll(o.citations()));
         if (hsResult != null && hsResult.citations() != null) rawCitations.addAll(hsResult.citations());
+        List<DraftCitationReport.AiReference> aiNonCase = new ArrayList<>();
+        for (IssueAiOutput o : aiOutputs) {
+            for (RawAiCitation c : o.citations()) addNonCase(aiNonCase, c, "AI-written, issue #" + o.issue().issueNo());
+        }
+        if (hsResult != null && hsResult.citations() != null) {
+            for (RawAiCitation c : hsResult.citations()) addNonCase(aiNonCase, c, "AI-written, high-stakes sections");
+        }
         CitationSplit split = applyCitationLimit(aiOutputs, hsResult != null ? hsResult.citations() : null, citationsMaxPerIssue(), notes);
         if (!split.beyondLimit().isEmpty()) stageFlags.add(FLAG_CITATION_LIMIT);
         List<RawAiCitation> allCitations = CitationVerificationAgent.dedupeCitations(split.toCheck());
         if (allCitations.size() < rawCitations.size()) {
-            log.info("AI citations: {} listed, {} sent to the check after removing duplicates and the per-issue limit ({} held back)",
-                    rawCitations.size(), allCitations.size(), split.beyondLimit().size());
+            log.info("AI citations: {} listed, {} case(s) sent to the check after classification, duplicates and the per-issue limit"
+                    + " ({} held back, {} not case law)", rawCitations.size(), allCitations.size(), split.beyondLimit().size(), aiNonCase.size());
         }
-        // citations inside the filled templates go through the same check, in the same call (one IndianKanoon call cap
-        // per draft); one the cap leaves unchecked is NOT_CHECKED and blocks the draft (CHECK_TEMPLATE_CITATIONS_VERIFIED)
-        List<RawAiCitation> templateCitations = templateCitations(filledTemplates);
-        List<RawAiCitation> toVerify = new ArrayList<>(allCitations);
-        List<VerifiedCitation> templateIdsOnly = new ArrayList<>();
-        for (RawAiCitation c : templateCitations) {
-            if (isCatalogueId(c.caseName())) {
-                if (templateIdsOnly.stream().anyMatch(t -> t.caseName().equals(c.caseName()))) continue;
-                // an opaque catalogue id ("CIT-001") has no case name to look up: never sent, never passed
-                templateIdsOnly.add(new VerifiedCitation(c.caseName(), c.caseName(), c.citedFor(), CitationVerificationAgent.NOT_CHECKED,
-                        null, null, 0.0, "flagged", "template cites a catalogue id with no case name; it cannot be verified",
-                        null, null, null));
-            } else {
-                toVerify.add(c);
+
+        // template citations: the library's stored result, no search
+        List<LibraryCitation> templateRecords = new ArrayList<>();
+        for (FilledTemplateResult ft : filledTemplates) {
+            for (TemplateCitationExtractor.TemplateCitation tc : TemplateCitationExtractor.fromFilled(ft)) {
+                templateRecords.add(libraryCitationService != null ? libraryCitationService.lookup(tc)
+                        : LibraryCitation.fresh(tc.templateId(), tc.templateVersion(), Objects.toString(tc.cardId(), ""), tc.reference(),
+                        java.time.OffsetDateTime.now()));
             }
         }
-        toVerify = CitationVerificationAgent.dedupeCitations(toVerify);
+        DraftCitationReport citationReport = DraftCitationReport.of(templateRecords, aiNonCase);
 
         // IndianKanoon calls are priced from configuration and count against the same per-notice cap
-        CitationVerificationResult citationResult = verifyCitations(toVerify, noticeId, budget);
-        Set<String> aiIds = new HashSet<>();
-        for (RawAiCitation c : allCitations) aiIds.add(CitationVerificationAgent.citationIdentity(c.caseName()));
-        Set<String> templateIds = new HashSet<>();
-        for (RawAiCitation c : templateCitations) templateIds.add(CitationVerificationAgent.citationIdentity(c.caseName()));
-        List<VerifiedCitation> verified = new ArrayList<>();
-        List<VerifiedCitation> templateVerified = new ArrayList<>(templateIdsOnly);
-        for (VerifiedCitation vc : citationResult.citations()) {
-            String vid = CitationVerificationAgent.citationIdentity(vc.caseName());
-            if (aiIds.contains(vid)) verified.add(vc);
-            if (templateIds.contains(vid)) templateVerified.add(vc);
-        }
+        java.math.BigDecimal spentBefore = budget.spentInr();
+        CitationVerificationResult citationResult = verifyCitations(allCitations, noticeId, budget);
+        java.math.BigDecimal ikCost = budget.spentInr().subtract(spentBefore).max(java.math.BigDecimal.ZERO);
+        List<VerifiedCitation> verified = new ArrayList<>(citationResult.citations());
         verified.addAll(split.beyondLimit());
         allCitations = new ArrayList<>(allCitations);
         for (VerifiedCitation held : split.beyondLimit()) {
@@ -564,7 +574,10 @@ public class V7DraftingPipelineService {
         }
         Set<String> removedNames = new LinkedHashSet<>();   // every spelling the writers used for a NOT_FOUND case
         for (RawAiCitation rc : rawCitations) {
-            if (notFoundIds.contains(CitationVerificationAgent.citationIdentity(rc.caseName()))) removedNames.add(rc.caseName());
+            if (notFoundIds.contains(CitationVerificationAgent.citationIdentity(rc.caseName()))
+                    && ReferenceClassifier.classify(rc.caseName()).caseLaw()) {
+                removedNames.add(rc.caseName());
+            }
         }
         for (VerifiedCitation vc : verified) {
             notes.add("Citation " + HtmlSanitizer.sanitize(vc.caseName()) + " (" + Objects.toString(vc.court(), "court not given")
@@ -572,10 +585,15 @@ public class V7DraftingPipelineService {
                     + (vc.details() != null ? " - " + HtmlSanitizer.sanitize(vc.details()) : "")
                     + (CitationVerificationAgent.NOT_FOUND.equals(vc.status()) ? " - citation removed from the text, argument kept" : ""));
         }
-        for (VerifiedCitation vc : templateVerified) {
-            if (aiIds.contains(CitationVerificationAgent.citationIdentity(vc.caseName()))) continue;   // noted above
-            notes.add("Template citation " + HtmlSanitizer.sanitize(vc.caseName()) + ": " + vc.status()
-                    + (vc.details() != null ? " - " + HtmlSanitizer.sanitize(vc.details()) : ""));
+        for (LibraryCitation lc : citationReport.templateRecords()) {
+            if (lc.referenceClass() != ReferenceClass.CASE_LAW && lc.referenceClass() != ReferenceClass.ADVANCE_RULING) continue;
+            notes.add("Template citation " + HtmlSanitizer.sanitize(ReferenceClassifier.withoutVerifyMarker(lc.citationText()).trim())
+                    + " (" + lc.referenceClass().label() + ", library card " + HtmlSanitizer.sanitize(lc.cardId()) + ", template "
+                    + HtmlSanitizer.sanitize(lc.templateId()) + " v" + lc.templateVersion() + "): library status " + lc.status()
+                    + (lc.checkDetail() != null ? " - " + HtmlSanitizer.sanitize(lc.checkDetail()) : "") + "; not searched for this draft");
+        }
+        for (String line : citationReport.partnerNoteLines(citationResult.citations(), intOf(citationResult.summary().get("ik_calls")), ikCost)) {
+            notes.add(HtmlSanitizer.sanitize(line));
         }
         if (citationResult.flags().contains("MISSING_INDIANKANOON_API_TOKEN")) {
             notes.add("INDIANKANOON_API_TOKEN is not set: AI citations were NOT checked.");
@@ -583,6 +601,11 @@ public class V7DraftingPipelineService {
         if (citationResult.flags().contains(CitationVerificationAgent.FLAG_IK_COST_CAP)) {
             notes.add("Per-notice cost cap reached before every citation was checked: remaining citations are NOT_CHECKED.");
         }
+        Map<String, Object> citationSummary = new LinkedHashMap<>(citationResult.summary());
+        citationSummary.putIfAbsent("ik_calls", 0);
+        citationSummary.put("ik_cost_inr", ikCost.setScale(2, java.math.RoundingMode.HALF_UP));
+        citationSummary.put("by_class", citationReport.countsByClass(allCitations.size()));
+        citationSummary.put("template_by_library_status", citationReport.templateStatusCounts());
 
         // facts the writers assumed ([[CONFIRM: ...]] in the text): one partner note line per fact
         Map<Integer, List<AssumedFact>> assumedFacts = new LinkedHashMap<>();
@@ -695,18 +718,25 @@ public class V7DraftingPipelineService {
             String bodyHtml = s.bodyHtml();
             if (s.num() == 13) {
                 bodyHtml = bodyHtml.replace("<!-- CHECK_RESULTS_PLACEHOLDER -->", checkHtml);
+            } else if (bodyHtml != null) {
+                // "[VERIFY]" is a note to the partner: kept in Section 13 and the findings, never in client-facing text
+                bodyHtml = ReferenceClassifier.withoutVerifyMarker(bodyHtml);
             }
             draftSections.add(new DraftSection(s.num(), s.title(), bodyHtml));
         }
 
         // independent checks added after Section 13 was rendered (the partner sees them as draft findings): the demand
-        // lines read from the notice text by code, and the template citations
+        // lines read from the notice text by code, and the template / official references (stored results, no search)
         checkResults.add(draftCheckService.demandCoverageCheck(assemblyResult.sections(), fullOcrText));
-        if (!templateCitations.isEmpty()) {
-            checkResults.add(draftCheckService.templateCitationCheck(templateVerified));
+        if (citationReport.hasTemplateCaseLaw()) {
+            checkResults.add(citationReport.templateCheck());
         }
+        checkResults.add(citationReport.pendingCheck());
+        checkResults.add(citationReport.officialCheck());
         List<VerifiedCitation> allVerified = new ArrayList<>(verified);
-        for (VerifiedCitation vc : templateVerified) {
+        Set<String> aiIds = new HashSet<>();
+        for (VerifiedCitation vc : verified) aiIds.add(CitationVerificationAgent.citationIdentity(vc.caseName()));
+        for (VerifiedCitation vc : citationReport.templateCitationRecords()) {
             if (!aiIds.contains(CitationVerificationAgent.citationIdentity(vc.caseName()))) allVerified.add(vc);
         }
 
@@ -731,7 +761,7 @@ public class V7DraftingPipelineService {
         return new DraftingPipelineResult(
                 generatedDraft,
                 allVerified,
-                citationResult.summary(),
+                citationSummary,
                 0, 0, aiOutputs.size() + (hsResult != null ? 1 : 0),
                 matchingResult != null ? matchingResult.inputTokens() : 0,
                 matchingResult != null ? matchingResult.outputTokens() : 0,
@@ -739,7 +769,7 @@ public class V7DraftingPipelineService {
                 assemblyResult.paragraphSourceMap(),
                 checkResults,
                 aiRecords,
-                checkContext(draftSection, draftStage, matchingResult, templateVerified),
+                checkContext(draftSection, draftStage, matchingResult, citationReport.contextEntries()),
                 issueMatchRecords(issues, writers)
         );
     }
@@ -776,7 +806,7 @@ public class V7DraftingPipelineService {
      * names. Stored with the draft (drafts.check_context).
      */
     @SuppressWarnings("unchecked")
-    Map<String, Object> checkContext(String draftSection, String draftStage, MatchingResult mr, List<VerifiedCitation> templateVerified) {
+    Map<String, Object> checkContext(String draftSection, String draftStage, MatchingResult mr, List<Map<String, Object>> templateCitations) {
         ObjectMapper om = objectMapper != null ? objectMapper : new ObjectMapper();
         Map<String, Object> ctx = new LinkedHashMap<>();
         try {
@@ -787,36 +817,12 @@ public class V7DraftingPipelineService {
                 ctx.put(CTX_ISSUES, mr.issues() != null ? om.convertValue(mr.issues(), List.class) : List.of());
                 ctx.put(CTX_PARA_MAP, mr.paraMap() != null ? om.convertValue(mr.paraMap(), Map.class) : Map.of());
             }
-            List<String> names = new ArrayList<>();
-            for (VerifiedCitation vc : templateVerified) names.add(vc.caseName());
-            ctx.put(CTX_TEMPLATE_CITATIONS, names);
+            // one map per template citation: text, class, stored library status, card, template, version (re-check reads it)
+            ctx.put(CTX_TEMPLATE_CITATIONS, templateCitations != null ? templateCitations : List.of());
         } catch (IllegalArgumentException e) {
             log.warn("check context could not be built: {}", e.getMessage());
         }
         return ctx;
-    }
-
-    private static final java.util.regex.Pattern CATALOGUE_ID = java.util.regex.Pattern.compile("^[A-Z]{2,8}-[A-Z0-9-]*\\d[A-Z0-9-]*$");
-
-    /** True for an opaque catalogue id such as "CIT-001" (no case name an IndianKanoon search could match). */
-    static boolean isCatalogueId(String citation) {
-        return citation != null && CATALOGUE_ID.matcher(citation.trim()).matches();
-    }
-
-    /** The citations of the template blocks that went into the reply, as raw citations for the IndianKanoon check. */
-    static List<RawAiCitation> templateCitations(List<FilledTemplateResult> filledTemplates) {
-        List<RawAiCitation> out = new ArrayList<>();
-        for (FilledTemplateResult ft : filledTemplates != null ? filledTemplates : List.<FilledTemplateResult>of()) {
-            if (ft == null || ft.blocks() == null) continue;
-            for (TemplateFillService.FilledBlock b : ft.blocks()) {
-                for (String c : b.citations() != null ? b.citations() : List.<String>of()) {
-                    if (c != null && !c.isBlank()) {
-                        out.add(new RawAiCitation(c.trim(), null, null, null, "template " + ft.templateId() + " block " + b.blockId()));
-                    }
-                }
-            }
-        }
-        return out;
     }
 
     /**
@@ -1585,8 +1591,9 @@ public class V7DraftingPipelineService {
     record CitationSplit(List<RawAiCitation> toCheck, List<VerifiedCitation> beyondLimit) {}
 
     /**
-     * Applies the per-issue citation limit: for every issue the first {@code limit} distinct cases (statutory
-     * references such as "Section 16(2)(c)" never count) are checked; a case cited beyond the limit by every issue
+     * Applies the per-issue citation limit to CASE LAW only ({@link ReferenceClassifier}): for every issue the first
+     * {@code limit} distinct cases are checked (statutes, notifications, circulars, advance rulings ... are never sent
+     * and never count); a case cited beyond the limit by every issue
      * that cites it is kept in the text, marked NOT_CHECKED with details {@link #BEYOND_CITATION_LIMIT}, and never
      * sent to IndianKanoon. A case within the limit for one issue is checked once for all. High-stakes citations
      * ({@code extra}) are always checked.
@@ -1598,10 +1605,11 @@ public class V7DraftingPipelineService {
             int cases = 0;
             List<String> held = new ArrayList<>();
             for (RawAiCitation c : CitationVerificationAgent.dedupeCitations(o.citations())) {
+                // only case law is searched or counted; advance rulings and official references are listed, never sent
+                if (!ReferenceClassifier.classify(c.caseName()).caseLaw()) continue;
                 String id = CitationVerificationAgent.citationIdentity(c.caseName());
-                boolean statutory = id.contains(":");
-                if (statutory || limit <= 0 || cases < limit) {
-                    if (!statutory) cases++;
+                if (limit <= 0 || cases < limit) {
+                    cases++;
                     within.add(id);
                 } else {
                     beyond.putIfAbsent(id, c);
@@ -1613,17 +1621,24 @@ public class V7DraftingPipelineService {
                         + " not sent to IndianKanoon (kept in the text, NOT_CHECKED): " + String.join("; ", held));
             }
         }
+        List<RawAiCitation> extraCases = new ArrayList<>();
         for (RawAiCitation c : extra != null ? extra : List.<RawAiCitation>of()) {
-            if (c != null && c.caseName() != null) within.add(CitationVerificationAgent.citationIdentity(c.caseName()));
+            if (c != null && c.caseName() != null && ReferenceClassifier.classify(c.caseName()).caseLaw()) {
+                within.add(CitationVerificationAgent.citationIdentity(c.caseName()));
+                extraCases.add(c);
+            }
         }
         List<RawAiCitation> toCheck = new ArrayList<>();
         List<VerifiedCitation> heldBack = new ArrayList<>();
         for (IssueAiOutput o : outputs) {
             for (RawAiCitation c : o.citations()) {
-                if (within.contains(CitationVerificationAgent.citationIdentity(c.caseName()))) toCheck.add(c);
+                if (c.caseName() != null && ReferenceClassifier.classify(c.caseName()).caseLaw()
+                        && within.contains(CitationVerificationAgent.citationIdentity(c.caseName()))) {
+                    toCheck.add(c);
+                }
             }
         }
-        if (extra != null) toCheck.addAll(extra);
+        toCheck.addAll(extraCases);
         for (RawAiCitation c : beyond.values()) {
             if (within.contains(CitationVerificationAgent.citationIdentity(c.caseName()))) continue;   // checked for another issue
             heldBack.add(new VerifiedCitation(c.caseName(), c.caseName(), c.citedFor(), CitationVerificationAgent.NOT_CHECKED,
@@ -1646,6 +1661,17 @@ public class V7DraftingPipelineService {
                     notChecked, null, List.of());
         }
         return citationVerificationAgent.verifyAiCitations(citations, noticeId, budget);
+    }
+
+    /** Adds an AI reference that is not case law (advance ruling / official reference) to {@code out}. */
+    private static void addNonCase(List<DraftCitationReport.AiReference> out, RawAiCitation c, String source) {
+        if (c == null || c.caseName() == null || c.caseName().isBlank()) return;
+        ReferenceClassifier.Reference ref = ReferenceClassifier.classify(c.caseName());
+        if (!ref.caseLaw()) out.add(new DraftCitationReport.AiReference(ref, source));
+    }
+
+    private static int intOf(Object o) {
+        return o instanceof Number n ? n.intValue() : 0;
     }
 
     private static String stripCitations(String html, Set<String> removedNames) {

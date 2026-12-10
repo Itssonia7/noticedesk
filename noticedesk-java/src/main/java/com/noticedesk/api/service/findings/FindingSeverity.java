@@ -21,8 +21,9 @@ public final class FindingSeverity {
      *   <li>an issue or demand of the notice the reply does not answer: CHECK_EVERY_ISSUE_ANSWERED (the matcher's issues)
      *       and CHECK_DEMAND_LINES_ANSWERED (demand lines read from the notice text by code);</li>
      *   <li>total demand / figures not matching the notice: CHECK_FIGURE_CONSISTENCY;</li>
-     *   <li>a citation that failed verification or was never verified: CHECK_AI_CITATIONS_VERIFIED,
-     *       CHECK_TEMPLATE_CITATIONS_VERIFIED;</li>
+     *   <li>a CASE-LAW citation that failed verification or was never verified: CHECK_AI_CITATIONS_VERIFIED (AI-written
+     *       case law searched in this run) and CHECK_TEMPLATE_CITATIONS_VERIFIED (template case law whose stored one-time
+     *       library result is not_found or partial: a library problem);</li>
      *   <li>an unfilled placeholder or anonymisation token in the final text: CHECK_NO_UNRESOLVED_PLACEHOLDERS,
      *       CHECK_MARKERS_LIST ([[MISSING]], [[CONFIRM]], [[PENDING_AI]] markers), CHECK_NO_ANONYMISATION_TOKENS;</li>
      *   <li>a section / stage mismatch: CHECK_PROCEEDING_CONSISTENT, STAGE_MISMATCH (issue flag), and
@@ -53,6 +54,14 @@ public final class FindingSeverity {
             "FLAG_AI_DRAFT_FAILED",
             "FLAG_AI_BUDGET_EXHAUSTED",
             "FLAG_SHORTLIST_AI_FAILED");
+
+    /**
+     * Warnings that group many references into ONE finding per draft (never blocking, no search, no cost):
+     * CHECK_LIBRARY_CITATIONS_PENDING (template case law not yet checked in the library, advance rulings for a partner)
+     * and CHECK_OFFICIAL_REFERENCES (statutes, notifications, circulars, instructions / orders, FAQs / press: listed by
+     * class, never searched). Listed here for reference; like every check not in {@link #BLOCKING_CHECKS} they are warnings.
+     */
+    public static final Set<String> GROUPED_WARNINGS = Set.of("CHECK_LIBRARY_CITATIONS_PENDING", "CHECK_OFFICIAL_REFERENCES");
 
     private FindingSeverity() {}
 

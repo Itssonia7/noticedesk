@@ -96,6 +96,15 @@ public final class DraftFindings {
                 for (Object o : list(d.get("unverified"))) {
                     Map<String, Object> cd = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
                     String caseName = String.valueOf(cd.get("case"));
+                    if (cd.containsKey("card_id")) {
+                        // the stored one-time library result (phase A2): a library problem, not a problem of this draft
+                        out.add(f(name + "#" + CitationVerificationAgent.citationIdentity(caseName), name, severity,
+                                "Template citation " + caseName + " (library entry: card " + cd.get("card_id") + ", template "
+                                        + cd.get("template_id") + " version " + cd.get("template_version") + ") failed the one-time library"
+                                        + " check: " + libraryWhy(cd) + ". This is a library problem: fix it in the library entry or have a"
+                                        + " partner verify it.", null, cd));
+                        continue;
+                    }
                     String status = String.valueOf(cd.get("status"));
                     String why = "NOT_CHECKED".equals(status) ? "it could not be checked" + (cd.get("reason") != null
                             ? " (" + cd.get("reason") + ")" : "") + ", so it is unverified"
@@ -106,6 +115,19 @@ public final class DraftFindings {
                             null, cd));
                 }
             }
+            case "CHECK_LIBRARY_CITATIONS_PENDING" -> {
+                List<String> items = new ArrayList<>();
+                int i = 1;
+                for (Object o : list(d.get("citations"))) {
+                    Map<String, Object> cd = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                    items.add((i++) + ". " + cd.get("citation") + " (" + cd.get("source") + "): " + cd.get("note"));
+                }
+                out.add(f(name, name, severity, items.size() + " citation(s) in this reply are not yet verified in the library"
+                        + " (no search was made for this draft, no cost): " + String.join("; ", items) + ". Run the one-time library"
+                        + " check or have a partner record a manual verification.", null, d));
+            }
+            case "CHECK_OFFICIAL_REFERENCES" -> out.add(f(name, name, severity,
+                    "Official references used in this reply (not case law, not searched): " + officialList(d) + ".", null, d));
             case "CHECK_FIGURE_CONSISTENCY" -> out.add(f(name, name, severity,
                     "Figures in the reply do not match the notice: " + join(d.get("mismatches")) + ".", 1, d));
             case "CHECK_NO_UNRESOLVED_PLACEHOLDERS" -> {
@@ -163,6 +185,41 @@ public final class DraftFindings {
             out.add(f(name, name, severity, readable(base) + " did not pass" + summary(d) + ".", null, d));
         }
         return out;
+    }
+
+    /** What the one-time library check found for a template citation, in plain English. */
+    private static String libraryWhy(Map<String, Object> cd) {
+        String status = String.valueOf(cd.get("status"));
+        Object reason = cd.get("reason");
+        if ("not_found".equals(status)) {
+            if ("manual".equals(cd.get("check_method"))) return "a partner confirmed it cannot be found" + (reason != null ? " (" + reason + ")" : "");
+            return "no judgment with this name was found on IndianKanoon" + (reason != null ? " (" + reason + ")" : "");
+        }
+        StringBuilder sb = new StringBuilder("it matched only partly");
+        if (reason != null) sb.append(" (").append(reason).append(")");
+        if (cd.get("found") instanceof Map<?, ?> found && !found.isEmpty()) {
+            sb.append("; closest judgment found: ").append(found.get("title"));
+            if (found.get("court") != null) sb.append(", ").append(found.get("court"));
+            if (found.get("date") != null) sb.append(", ").append(found.get("date"));
+        }
+        return sb.toString();
+    }
+
+    /** The official references by class, the "[VERIFY]" ones first. */
+    @SuppressWarnings("unchecked")
+    private static String officialList(Map<String, Object> d) {
+        List<String> verify = new ArrayList<>();
+        Map<String, List<String>> byClass = new LinkedHashMap<>();
+        for (Object o : list(d.get("references"))) {
+            Map<String, Object> r = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            String label = com.noticedesk.api.service.citations.ReferenceClass.ofCode(String.valueOf(r.get("class"))).label();
+            if (Boolean.TRUE.equals(r.get("verify"))) verify.add("[VERIFY] " + r.get("reference") + " (" + label + ")");
+            else byClass.computeIfAbsent(label, k -> new ArrayList<>()).add(String.valueOf(r.get("reference")));
+        }
+        List<String> parts = new ArrayList<>();
+        if (!verify.isEmpty()) parts.add("marked to verify: " + String.join("; ", verify));
+        byClass.forEach((k, v) -> parts.add(k + ": " + String.join("; ", v)));
+        return parts.isEmpty() ? "(none listed)" : String.join(". ", parts);
     }
 
     private static DraftFinding f(String key, String check, String severity, String message, Integer section, Map<String, Object> d) {

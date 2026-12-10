@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.noticedesk.api.agent.CitationVerificationAgent;
+import com.noticedesk.api.service.citations.DraftCitationReport;
+import com.noticedesk.api.service.citations.ReferenceClassifier;
 import com.noticedesk.api.agent.CitationVerificationAgent.VerifiedCitation;
 import com.noticedesk.api.agent.IssueMatchingAgent.MatchedIssue;
 import com.noticedesk.api.agent.IssueMatchingAgent.MatchedNoticeInfo;
@@ -43,7 +45,6 @@ public class DraftFindingsService {
     /** Shortest override reason accepted (a reason, not a placeholder). */
     public static final int MIN_OVERRIDE_REASON = 10;
 
-    private static final Pattern CATALOGUE_ID = Pattern.compile("^[A-Z]{2,8}-[A-Z0-9-]*\\d[A-Z0-9-]*$");
 
     private final NamedParameterJdbcTemplate jdbc;
     private final DraftCheckService checks;
@@ -100,22 +101,47 @@ public class DraftFindingsService {
 
         // citations: one not verified stays a finding while it is still in the client-facing text
         String clientFacing = clientFacingHtml(sections);
+        // template citations: a map per citation since phase A2 (text, class, stored library status, card, template); a
+        // plain name in a draft made before it (only case law of those is still checked: statutes, notifications,
+        // circulars and catalogue ids are never searched and never block)
         Set<String> templateNames = new HashSet<>();
+        Set<String> oldTemplateCases = new HashSet<>();
+        List<Map<String, Object>> libraryEntries = new ArrayList<>();
         Object tn = c.get(V7DraftingPipelineService.CTX_TEMPLATE_CITATIONS);
-        if (tn instanceof List<?> l) for (Object o : l) if (o != null) templateNames.add(o.toString());
+        if (tn instanceof List<?> l) {
+            for (Object o : l) {
+                if (o instanceof Map<?, ?> m) {
+                    Map<String, Object> e = new java.util.LinkedHashMap<>();
+                    m.forEach((k, v) -> e.put(String.valueOf(k), v));
+                    libraryEntries.add(e);
+                    if (e.get("text") != null) templateNames.add(e.get("text").toString());
+                } else if (o != null) {
+                    templateNames.add(o.toString());
+                    if (ReferenceClassifier.classify(o.toString()).caseLaw()) oldTemplateCases.add(o.toString());
+                }
+            }
+        }
         List<VerifiedCitation> ai = new ArrayList<>();
         List<VerifiedCitation> template = new ArrayList<>();
         for (VerifiedCitation vc : draftCitations != null ? draftCitations : List.<VerifiedCitation>of()) {
             if (vc == null || vc.caseName() == null) continue;
             boolean isTemplate = templateNames.contains(vc.caseName());
-            boolean present = CATALOGUE_ID.matcher(vc.caseName().trim()).matches()   // an id is in the template, not the text
-                    || !CitationVerificationAgent.removeCitationText(clientFacing, vc.caseName()).equals(clientFacing);
+            if (isTemplate && !oldTemplateCases.contains(vc.caseName())) continue;   // a library entry is re-checked below
+            boolean present = !CitationVerificationAgent.removeCitationText(clientFacing, vc.caseName()).equals(clientFacing);
             if (!present) continue;
             if (isTemplate) template.add(vc);
-            else if (!CitationVerificationAgent.NOT_FOUND.equals(vc.status())) ai.add(vc);
+            else if (!CitationVerificationAgent.NOT_FOUND.equals(vc.status())
+                    && ReferenceClassifier.classify(vc.caseName()).caseLaw()) {
+                ai.add(vc);
+            }
         }
         results.addAll(checks.citationChecks(ai).stream().filter(r -> "CHECK_AI_CITATIONS_VERIFIED".equals(r.checkName())).toList());
-        results.add(checks.templateCitationCheck(template));
+        if (libraryEntries.isEmpty()) {
+            results.add(checks.templateCitationCheck(template));
+        } else {
+            results.add(DraftCitationReport.templateCheckFromContext(libraryEntries,
+                    text -> !CitationVerificationAgent.removeCitationText(clientFacing, text).equals(clientFacing)));
+        }
         List<DraftFinding> out = new ArrayList<>();
         for (DraftFinding f : DraftFindings.fromChecks(results)) {
             if (DraftFindings.RECHECKED_ON_EDIT.contains(f.check())) out.add(f);
