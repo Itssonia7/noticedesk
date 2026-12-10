@@ -761,7 +761,7 @@ public class CitationVerificationAgent {
      * full spelling, "&" to "and", punctuation inside initials ("D.Y.Beathel", "M/S.") becomes spaces, and articles,
      * "M/s", "and another", "& Ors", "etc" and company suffixes are dropped. A one-party title gives one list.
      */
-    static List<List<String>> partyWords(String name) {
+    public static List<List<String>> partyWords(String name) {
         if (name == null) return List.of();
         String s = name.replace(' ', ' ').replace("&amp;", " and ").replace("&", " and ");
         s = BRACKETED_CASE.matcher(s).replaceAll("");
@@ -797,7 +797,7 @@ public class CitationVerificationAgent {
      * compared as one bag of words. Company suffixes, "M/s", "and others", bracketed parts, the judgment date and
      * abbreviations are normalised on both sides ({@link #partyWords}).
      */
-    static boolean namesMatch(String citedName, String ikTitle) {
+    public static boolean namesMatch(String citedName, String ikTitle) {
         if (citedName == null || ikTitle == null) return false;
         List<List<String>> cited = partyWords(citedName);
         List<List<String>> title = partyWords(ikTitle);
@@ -894,7 +894,7 @@ public class CitationVerificationAgent {
      * ignored); tribunals agree on their subject (CESTAT / ITAT ...) and ignore the bench place; docsource strings such
      * as "Supreme Court of India", "Calcutta High Court", "CESTAT" and "Appellate Tribunal" are accepted.
      */
-    static boolean courtMatches(String citedCourt, String ikSource) {
+    public static boolean courtMatches(String citedCourt, String ikSource) {
         if (citedCourt == null || citedCourt.isBlank() || ikSource == null || ikSource.isBlank()) return false;
         String cited = normaliseText(citedCourt).replaceAll("\\bnew delhi\\b", "newdelhi");
         String source = normaliseText(ikSource).replaceAll("\\bnew delhi\\b", "newdelhi");
