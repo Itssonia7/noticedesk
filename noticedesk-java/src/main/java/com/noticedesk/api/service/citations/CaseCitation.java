@@ -23,8 +23,10 @@ import java.util.regex.Pattern;
  * @param yearExact  true when the year is the decision date's (a report or docket year may be a year off the judgment's)
  * @param court      the court the citation names, in words a docsource comparison understands ("Supreme Court",
  *                   "Bombay High Court", "CESTAT", "AAR Telangana"); null when none
+ * @param versus     the separator as written between the parties ("v.", "vs", "versus"); null for a single party
  */
-public record CaseCitation(String text, String petitioner, String respondent, Integer year, boolean yearExact, String court) {
+public record CaseCitation(String text, String petitioner, String respondent, Integer year, boolean yearExact, String court,
+                           String versus) {
 
     public boolean singleParty() {
         return respondent == null;
@@ -34,6 +36,12 @@ public record CaseCitation(String text, String petitioner, String respondent, In
     public String partyName() {
         if (petitioner == null) return text;
         return respondent == null ? petitioner : petitioner + " v. " + respondent;
+    }
+
+    /** {@link #partyName} with the parties' separator as the citation wrote it ("X vs Y" stays "X vs Y"). */
+    public String partyNameAsCited() {
+        if (petitioner == null || respondent == null || versus == null) return partyName();
+        return petitioner + " " + versus + " " + respondent;
     }
 
     /**
@@ -84,6 +92,7 @@ public record CaseCitation(String text, String petitioner, String respondent, In
 
         String petitioner = null;
         String respondent = null;
+        String versus = null;
         Matcher v = VERSUS.matcher(" " + s + " ");
         Matcher reFirst = IN_RE_FIRST.matcher(s);
         Matcher reAfter = IN_RE_AFTER.matcher(s);
@@ -91,6 +100,7 @@ public record CaseCitation(String text, String petitioner, String respondent, In
             int at = v.start() - 1 < 0 ? 0 : v.start() - 1;
             petitioner = cleanParty(s.substring(0, Math.max(0, at)));
             respondent = cleanParty(s.substring(Math.min(s.length(), v.end() - 1)));
+            versus = v.group().trim();
         } else if (reFirst.find()) {
             petitioner = cleanParty(reFirst.group(1));
         } else if (reAfter.find()) {
@@ -100,7 +110,8 @@ public record CaseCitation(String text, String petitioner, String respondent, In
         }
         if (petitioner != null && petitioner.isBlank()) petitioner = null;
         if (respondent != null && respondent.isBlank()) respondent = null;
-        return new CaseCitation(text, petitioner, respondent, year[0], year[1] != null && year[1] == 1, court);
+        return new CaseCitation(text, petitioner, respondent, year[0], year[1] != null && year[1] == 1, court,
+                respondent != null ? versus : null);
     }
 
     /** A party name: cut at the citation tail, "M/s" and lead-ins dropped, trailing punctuation removed. */
@@ -183,7 +194,9 @@ public record CaseCitation(String text, String petitioner, String respondent, In
             return HC.getOrDefault(k, b.group(1)) + " High Court";
         }
         Matcher w = HC_WORDS.matcher(s);
-        if (w.find()) return capitalise(w.group(1)) + " High Court";
+        if (w.find() && !w.group(1).matches("(?i)the|hon'?ble|honourable|jurisdictional|said|a|an")) {
+            return capitalise(w.group(1)) + " High Court";
+        }
         if (l.contains("cestat")) return "CESTAT";
         if (l.contains("itat")) return "ITAT";
         if (l.matches(".*\\bgstat\\b.*")) return "GSTAT";

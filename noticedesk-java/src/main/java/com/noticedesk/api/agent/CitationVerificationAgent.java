@@ -6,6 +6,7 @@ import com.noticedesk.api.agent.PartialDraftingAgent.RawAiCitation;
 import com.noticedesk.api.config.AppProperties;
 import com.noticedesk.api.service.llm.ApiUsageLogService;
 import com.noticedesk.api.service.llm.NoticeCallBudget;
+import com.noticedesk.api.service.citations.CaseCitation;
 import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -453,80 +454,229 @@ public class CitationVerificationAgent {
 
     private VerifiedCitation checkAgainstIndianKanoon(RawAiCitation r, String token, int maxCalls,
                                                       int[] callsMade, UUID noticeId, NoticeCallBudget budget) {
+        return checkCaseCitation(r, token, maxCalls, callsMade, noticeId, budget).result();
+    }
+
+    /**
+     * The outcome of one case citation's check: the status record, the judgment matched (null when none) and the
+     * queries searched (each one a priced call counted against the cap).
+     */
+    public record CaseCheck(VerifiedCitation result, IndianKanoonClient.IkDoc match, List<String> queries) {}
+
+    /** The IndianKanoon token from configuration, else the INDIANKANOON_API_TOKEN environment variable; null when none. */
+    public String indianKanoonToken() {
+        String token = (properties != null && properties.getCitation() != null)
+                ? properties.getCitation().getIndiankanoonApiToken() : null;
+        if (token == null || token.isBlank()) token = System.getenv("INDIANKANOON_API_TOKEN");
+        return token == null || token.isBlank() ? null : token;
+    }
+
+    /**
+     * Checks one CASE-LAW citation against IndianKanoon with the query ladder ({@link #searchLadder}): each rung is one
+     * priced search counted in {@code callsMade} against {@code maxCalls} and the notice budget; the ladder stops at the
+     * first answer with a hit whose title names the case ({@link #bestHit}). The court and year compared with the hit
+     * are the citation's own ({@code r.court()} / {@code r.year()}), else the ones read from its text
+     * ({@link CaseCitation}). A court or year the hit does not give is not a mismatch.
+     */
+    public CaseCheck checkCaseCitation(RawAiCitation r, String token, int maxCalls, int[] callsMade, UUID noticeId,
+                                       NoticeCallBudget budget) {
+        List<String> searched = new ArrayList<>();
         if (callsMade[0] >= maxCalls) {
-            return v7Result(r, NOT_CHECKED, null, "flagged", "IK call cap reached (" + maxCalls + ")");
+            return new CaseCheck(v7Result(r, NOT_CHECKED, null, "flagged", "IK call cap reached (" + maxCalls + ")"), null, searched);
         }
         String capRefusal = costCapRefusal(budget, ApiUsageLogService.IK_SEARCH);
         if (capRefusal != null) {
-            return v7Result(r, NOT_CHECKED, null, "flagged", capRefusal);
+            return new CaseCheck(v7Result(r, NOT_CHECKED, null, "flagged", capRefusal), null, searched);
         }
+        CaseCitation parsed = CaseCitation.parse(r.caseName());
+        String citedCourt = r.court() != null && !r.court().isBlank() ? r.court() : parsed.court();
+        Integer citedYear = r.year() != null ? r.year() : parsed.year();
+        boolean yearExact = r.year() != null || parsed.yearExact();
+        String matchName = searchQuery(r.caseName());
         try {
-            callsMade[0]++;
-            recordIkCall(ApiUsageLogService.IK_SEARCH, noticeId, budget);
-            String query = searchQuery(r.caseName());
-            List<IndianKanoonClient.IkDoc> docs = ikClient.search(token, query);
-            Hit hit = firstMatchingHit(r.caseName(), docs);
-            noteComparison(r.caseName(), query, docs, hit);
-            String notFoundDetails = "No judgment with this case name among the " + docs.size() + " hit(s) for \"" + query + "\"";
-
-            if (hit == null) {
-                // a long cited name: one more, shorter search of the two parties' key words (a second priced call)
-                String shortQuery = shortQuery(r.caseName());
-                if (shortQuery != null) {
+            List<String> ladder = searchLadder(r.caseName(), citedCourt, citedYear, searchFilters());
+            StringBuilder notFound = new StringBuilder();
+            Hit hit = null;
+            for (int i = 0; i < ladder.size() && hit == null; i++) {
+                String query = ladder.get(i);
+                if (i > 0) {
+                    String nth = i == 1 ? "second" : "third";
                     if (callsMade[0] >= maxCalls) {
-                        notFoundDetails += "; no second search (IK call cap reached)";
-                    } else if (costCapRefusal(budget, ApiUsageLogService.IK_SEARCH) != null) {
-                        notFoundDetails += "; no second search (per-notice cost cap)";
-                    } else {
-                        callsMade[0]++;
-                        recordIkCall(ApiUsageLogService.IK_SEARCH, noticeId, budget);
-                        List<IndianKanoonClient.IkDoc> second = ikClient.search(token, shortQuery);
-                        hit = firstMatchingHit(r.caseName(), second);
-                        noteComparison(r.caseName(), shortQuery, second, hit);
-                        notFoundDetails += " and the " + second.size() + " hit(s) for \"" + shortQuery + "\"";
+                        notFound.append("; no ").append(nth).append(" search (IK call cap reached)");
+                        break;
+                    }
+                    if (costCapRefusal(budget, ApiUsageLogService.IK_SEARCH) != null) {
+                        notFound.append("; no ").append(nth).append(" search (per-notice cost cap)");
+                        break;
                     }
                 }
+                callsMade[0]++;
+                recordIkCall(ApiUsageLogService.IK_SEARCH, noticeId, budget);
+                searched.add(query);
+                List<IndianKanoonClient.IkDoc> docs = ikClient.search(token, query);
+                hit = bestHit(matchName, docs, citedCourt, citedYear, yearExact);
+                noteComparison(r.caseName(), query, docs, hit);
+                notFound.append(i == 0 ? "No judgment with this case name among the " : " and the ")
+                        .append(docs != null ? docs.size() : 0).append(" hit(s) for \"").append(query).append("\"");
             }
             if (hit == null) {
-                return v7Result(r, NOT_FOUND, null, "stripped", notFoundDetails);
+                return new CaseCheck(v7Result(r, NOT_FOUND, null, "stripped", notFound.toString()), null, searched);
             }
             IndianKanoonClient.IkDoc match = hit.doc();
             String url = match.docId() != null ? "https://indiankanoon.org/doc/" + match.docId() + "/" : null;
 
             List<String> mismatches = new ArrayList<>();
-            if (!courtMatches(r.court(), match.docSource())) {
-                mismatches.add("court (cited: " + r.court() + ", IndianKanoon: " + match.docSource() + ")");
+            boolean sourceGiven = match.docSource() != null && !match.docSource().isBlank();
+            if (sourceGiven && !courtMatches(citedCourt, match.docSource())) {
+                mismatches.add("court (cited: " + citedCourt + ", IndianKanoon: " + match.docSource() + ")");
             }
             Integer ikYear = extractYear(match.publishDate(), match.title());
-            if (r.year() == null || !r.year().equals(ikYear)) {
-                mismatches.add("year (cited: " + r.year() + ", IndianKanoon: " + ikYear + ")");
+            if (ikYear != null && !yearMatches(citedYear, ikYear, yearExact)) {
+                mismatches.add("year (cited: " + citedYear + ", IndianKanoon: " + ikYear + ")");
             }
             if (!mismatches.isEmpty()) {
-                return v7Result(r, VERIFIED_PARTIAL, url, "flagged", "Name matched; mismatch in " + String.join(", ", mismatches));
+                return new CaseCheck(v7Result(r, VERIFIED_PARTIAL, url, "flagged", "Name matched; mismatch in " + String.join(", ", mismatches)),
+                        match, searched);
             }
 
             if (r.quotedText() != null && !r.quotedText().isBlank() && match.docId() != null) {
                 if (callsMade[0] >= maxCalls) {
-                    return v7Result(r, VERIFIED_PARTIAL, url, "flagged", "Name/court/year matched; quote not checked (IK call cap reached)");
+                    return new CaseCheck(v7Result(r, VERIFIED_PARTIAL, url, "flagged", "Name/court/year matched; quote not checked (IK call cap reached)"),
+                            match, searched);
                 }
                 if (costCapRefusal(budget, ApiUsageLogService.IK_FRAGMENT) != null) {
-                    return v7Result(r, VERIFIED_PARTIAL, url, "flagged", "Name/court/year matched; quote not checked (per-notice cost cap)");
+                    return new CaseCheck(v7Result(r, VERIFIED_PARTIAL, url, "flagged", "Name/court/year matched; quote not checked (per-notice cost cap)"),
+                            match, searched);
                 }
                 callsMade[0]++;
                 recordIkCall(ApiUsageLogService.IK_FRAGMENT, noticeId, budget);
                 String fragment = ikClient.fragment(token, match.docId(), r.quotedText());
                 if (!normaliseText(fragment).contains(normaliseText(r.quotedText()))) {
-                    return v7Result(r, VERIFIED_PARTIAL, url, "flagged", "Name/court/year matched; quoted text not found in judgment");
+                    return new CaseCheck(v7Result(r, VERIFIED_PARTIAL, url, "flagged", "Name/court/year matched; quoted text not found in judgment"),
+                            match, searched);
                 }
             }
-            return v7Result(r, VERIFIED, url, "passed", "Matched IndianKanoon judgment: " + match.title());
+            return new CaseCheck(v7Result(r, VERIFIED, url, "passed", "Matched IndianKanoon judgment: " + match.title()), match, searched);
         } catch (IndianKanoonFatalException e) {
             log.error("IndianKanoon fatal error, run stopped: {}", e.getMessage());
             throw e;   // 401 / 403 / 429: never a NOT_CHECKED fallback
         } catch (Exception e) {
             log.warn("IndianKanoon check failed for one citation: {}", e.getClass().getSimpleName());
-            return v7Result(r, NOT_CHECKED, null, "flagged", "IndianKanoon API error");
+            return new CaseCheck(v7Result(r, NOT_CHECKED, null, "flagged", "IndianKanoon API error"), null, searched);
         }
+    }
+
+    private boolean searchFilters() {
+        return properties != null && properties.getCitation() != null && properties.getCitation().getIndiankanoon() != null
+                && properties.getCitation().getIndiankanoon().isSearchFilters();
+    }
+
+    /**
+     * A cited year agrees with the judgment's: the same year, or one year apart when the cited year is a report / docket
+     * year (a judgment of December is often reported the next year). A citation without a year never agrees.
+     */
+    static boolean yearMatches(Integer cited, Integer ikYear, boolean exact) {
+        if (cited == null || ikYear == null) return false;
+        return exact ? cited.equals(ikYear) : Math.abs(cited - ikYear) <= 1;
+    }
+
+    /**
+     * The query ladder for one case citation (each rung is one search, all counted against the cap):
+     * <ol>
+     *   <li>the party names as cited, without reporters, docket numbers, dates and a bracketed second case
+     *       ({@link #searchQuery} of {@link CaseCitation#partyName}): "Pradeep Goyal v. Union of India";</li>
+     *   <li>for a long name, the first two significant words of each party, so "Union of India" style respondents keep
+     *       their short form ({@link #shortQuery}): "union india mohit minerals";</li>
+     *   <li>with a year, the distinctive (non-government) party and the year: "pradeep goyal 2022".</li>
+     * </ol>
+     * A rung equal to an earlier one is left out. With {@code filters} on, the first rung carries the court as
+     * "doctypes:" and the third the year as "fromdate: / todate:" instead of a plain word.
+     */
+    public static List<String> searchLadder(String cited, String court, Integer year, boolean filters) {
+        List<String> out = new ArrayList<>();
+        if (cited == null || cited.isBlank()) return out;
+        CaseCitation parsed = CaseCitation.parse(searchQuery(cited));
+        String first = searchQuery(parsed.petitioner() != null ? parsed.partyNameAsCited() : cited);
+        if (first.isBlank()) first = searchQuery(cited);
+        String doctype = filters ? doctypeFilter(court) : null;
+        out.add(doctype != null ? first + " " + doctype : first);
+        String second = shortQuery(first);
+        if (second != null) addRung(out, second);
+        if (year != null) {
+            String distinctive = distinctiveParty(parsed);
+            if (distinctive != null) {
+                addRung(out, filters ? distinctive + " fromdate: 1-1-" + (year - 1) + " todate: 31-12-" + year
+                        : distinctive + " " + year);
+            }
+        }
+        return out;
+    }
+
+    private static void addRung(List<String> rungs, String q) {
+        String norm = q.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+        for (String r : rungs) {
+            if (r.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim().equals(norm)) return;
+        }
+        rungs.add(q);
+    }
+
+    /** "doctypes: supremecourt" / "doctypes: highcourts" for a known court, else null. */
+    private static String doctypeFilter(String court) {
+        if (court == null) return null;
+        String c = court.toLowerCase(Locale.ROOT);
+        if (c.contains("supreme")) return "doctypes: supremecourt";
+        if (c.contains("high court")) return "doctypes: highcourts";
+        return null;
+    }
+
+    /** First words of a party that name the state, not a taxpayer ("union", "state", "commissioner" ...). */
+    private static final Set<String> GOVERNMENT_WORDS = Set.of(
+            "union", "state", "commissioner", "assistant", "deputy", "additional", "joint", "principal", "chief", "superintendent",
+            "government", "director", "directorate", "officer", "income", "sales", "central", "goods", "collector", "revenue",
+            "senior", "intelligence", "proper", "designated", "adjudicating", "appellate", "authority", "secretary");
+
+    /** Words of a party kept for the distinctive-party rung. */
+    static final int DISTINCTIVE_WORDS = 3;
+
+    /**
+     * The party of a case that is not the state ("Pradeep Goyal" of "Pradeep Goyal v. Union of India", "Mohit Minerals"
+     * of "Union of India v. Mohit Minerals Pvt. Ltd.") as up to {@value #DISTINCTIVE_WORDS} significant words; the only
+     * party of an "In re" citation; null when both parties are the state or none could be read.
+     */
+    static String distinctiveParty(CaseCitation c) {
+        List<List<String>> sides = new ArrayList<>();
+        if (c.petitioner() != null) sides.add(firstSide(c.petitioner()));
+        if (c.respondent() != null) sides.add(firstSide(c.respondent()));
+        for (List<String> side : sides) {
+            if (side.isEmpty() || GOVERNMENT_WORDS.contains(side.get(0))) continue;
+            return String.join(" ", side.subList(0, Math.min(DISTINCTIVE_WORDS, side.size())));
+        }
+        return null;
+    }
+
+    private static List<String> firstSide(String party) {
+        List<List<String>> words = partyWords(party);
+        return words.isEmpty() ? List.of() : words.get(0);
+    }
+
+    /**
+     * The hit whose title names the cited case and whose court and year agree with the citation (where the hit gives
+     * them), else the first hit whose title names the case ({@link #firstMatchingHit}), else null.
+     */
+    static Hit bestHit(String citedName, List<IndianKanoonClient.IkDoc> docs, String court, Integer year, boolean yearExact) {
+        if (docs == null) return null;
+        Hit first = null;
+        for (int i = 0; i < docs.size(); i++) {
+            IndianKanoonClient.IkDoc d = docs.get(i);
+            if (d == null || !namesMatch(citedName, d.title())) continue;
+            Hit h = new Hit(i + 1, d);
+            if (first == null) first = h;
+            boolean courtOk = d.docSource() == null || d.docSource().isBlank() || courtMatches(court, d.docSource());
+            Integer y = extractYear(d.publishDate(), d.title());
+            boolean yearOk = y == null || yearMatches(year, y, yearExact);
+            if (courtOk && yearOk) return h;
+        }
+        return first;
     }
 
     /** A search hit whose title names the cited case: its 1-based position in the answer and the document. */

@@ -474,6 +474,12 @@ public class AppProperties {
         public static class IndianKanoon {
             private double costInrPerSearch = 0.0;
             private double costInrPerFragment = 0.0;
+            /**
+             * Send the court ("doctypes: supremecourt" / "doctypes: highcourts") and year ("fromdate: / todate:") of a
+             * case citation as IndianKanoon search filters. Off by default: the filter syntax has not been tried against
+             * the live service; the court and year are always compared on the hits instead.
+             */
+            private boolean searchFilters = false;
         }
     }
 

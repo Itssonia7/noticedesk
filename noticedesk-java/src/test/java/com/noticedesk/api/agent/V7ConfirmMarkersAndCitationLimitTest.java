@@ -275,7 +275,9 @@ class V7ConfirmMarkersAndCitationLimitTest {
         when(ikClient.search(eq(TOKEN), anyString())).thenReturn(List.of());
         props.getMatching().getCitations().setMaxPerIssue(0);
         DraftingPipelineResult unlimited = pipeline().runPipeline(input());
-        verify(ikClient, times(6)).search(eq(TOKEN), anyString());
+        // phase A2: a case not found by its party names gets one more search, its distinctive party and the year
+        // ("case one 2020"), so six citations take twelve searches (within the cap of 15)
+        verify(ikClient, times(12)).search(eq(TOKEN), anyString());
         assertTrue(unlimited.citations().stream().allMatch(c -> "NOT_FOUND".equals(c.status())));
     }
 

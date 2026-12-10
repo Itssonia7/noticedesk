@@ -384,6 +384,8 @@ noticedesk:
       # per-notice cost cap. 0 = calls are logged but cost nothing.
       cost-inr-per-search: ${INDIANKANOON_COST_INR_PER_SEARCH:0}
       cost-inr-per-fragment: ${INDIANKANOON_COST_INR_PER_FRAGMENT:0}
+      # Court / year sent as search filters (doctypes:, fromdate:, todate:). Untested against the live service: off.
+      search-filters: ${INDIANKANOON_SEARCH_FILTERS:false}
   embedding:
     provider: ${EMBEDDING_PROVIDER:stub}
     model: ${EMBEDDING_MODEL:gemini-embedding-001}

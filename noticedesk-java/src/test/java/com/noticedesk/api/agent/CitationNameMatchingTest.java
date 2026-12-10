@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -151,8 +152,10 @@ class CitationNameMatchingTest {
         var z = agent.verifyAiCitations(List.of(new RawAiCitation("Zorblax Fictional Industries v. Commissioner of Imaginary Taxes", "Supreme Court", 2003, null, "x")),
                 UUID.randomUUID()).citations().get(0);
         assertEquals("NOT_FOUND", z.status());
+        // phase A2: the third rung (distinctive party + year) is searched too
         assertEquals("No judgment with this case name among the 1 hit(s) for \"Zorblax Fictional Industries v. Commissioner of Imaginary Taxes\""
-                + " and the 0 hit(s) for \"zorblax fictional commissioner imaginary\"", z.details());
+                + " and the 0 hit(s) for \"zorblax fictional commissioner imaginary\" and the 0 hit(s) for \"zorblax fictional industries 2003\"",
+                z.details());
     }
 
     // ------------------------------------------------------------------ fix 3 (13-11-2026): top hits, second shorter query
@@ -235,21 +238,25 @@ class CitationNameMatchingTest {
         IndianKanoonClient ik = mock(IndianKanoonClient.class);
         when(ik.search(anyString(), anyString())).thenReturn(fiveOtherHits());
 
-        // short name: one search, NOT_FOUND names the hit count and the query
+        // short name: no shorter second query; since phase A2 the ladder's last rung (the distinctive, non-government
+        // party and the year) is a second priced search. NOT_FOUND names the hit counts and both queries.
         var shortName = agent(ik).verifyAiCitations(List.of(new RawAiCitation("Diya Agencies v. State Tax Officer", "Kerala High Court", 2023, null, "x")),
                 UUID.randomUUID());
         assertEquals("NOT_FOUND", shortName.citations().get(0).status());
-        assertEquals("No judgment with this case name among the 5 hit(s) for \"Diya Agencies v. State Tax Officer\"", shortName.citations().get(0).details());
-        assertEquals(1, shortName.summary().get("ik_calls"));
-        verify(ik, times(1)).search(anyString(), anyString());
+        assertEquals("No judgment with this case name among the 5 hit(s) for \"Diya Agencies v. State Tax Officer\""
+                + " and the 5 hit(s) for \"diya agencies 2023\"", shortName.citations().get(0).details());
+        assertEquals(2, shortName.summary().get("ik_calls"));
+        verify(ik, times(2)).search(anyString(), anyString());
+        verify(ik, never()).search(anyString(), eq("diya agencies state tax"));
 
-        // long name, both searches miss: NOT_FOUND names both queries, two calls
+        // long name, every rung misses: NOT_FOUND names the three queries, three calls
         var both = agent(ik).verifyAiCitations(List.of(new RawAiCitation("Hindustan Steel Ltd v. State of Orissa", "Supreme Court", 1969, null, "x")),
                 UUID.randomUUID());
         assertEquals("NOT_FOUND", both.citations().get(0).status());
         assertEquals("No judgment with this case name among the 5 hit(s) for \"Hindustan Steel Ltd v. State of Orissa\""
-                + " and the 5 hit(s) for \"hindustan steel state orissa\"", both.citations().get(0).details());
-        assertEquals(2, both.summary().get("ik_calls"));
+                + " and the 5 hit(s) for \"hindustan steel state orissa\" and the 5 hit(s) for \"hindustan steel 1969\"",
+                both.citations().get(0).details());
+        assertEquals(3, both.summary().get("ik_calls"));
 
         // call cap of 1: the second search is not made and the reason is named
         AppProperties props = new AppProperties();
