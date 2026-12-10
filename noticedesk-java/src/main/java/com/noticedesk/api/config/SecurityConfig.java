@@ -63,7 +63,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/v1/health", "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/v1/auth/login", "/v1/auth/logout").permitAll()
-                        .requestMatchers("/v1/users", "/v1/users/**", "/actuator/**").hasRole("ADMIN")
+                        .requestMatchers("/v1/users", "/v1/users/**", "/v1/library/**", "/actuator/**").hasRole("ADMIN")
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(csrfGuardFilter, UsernamePasswordAuthenticationFilter.class)

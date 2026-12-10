@@ -139,7 +139,9 @@ class ControllerSqlMatchesMigrationsTest {
             "NoticeController.java", "RoutingController.java", "RegistrationController.java", "ClientController.java",
             "SearchController.java", "SessionController.java", "TriageController.java",
             // the issue_matches insert and the GET /v1/drafts/{id}/issues read (V23 + V37)
-            "../service/IssueMatchStore.java", "../service/V7DraftingPipelineService.java"})
+            "../service/IssueMatchStore.java", "../service/V7DraftingPipelineService.java",
+            // the citation library (V38)
+            "../service/citations/JdbcLibraryCitationStore.java"})
     void controllerSqlNamesOnlyMigratedColumns(String file) throws Exception {
         String source = Files.readString(CONTROLLERS.resolve(file));
         List<String> statements = MigrationSchema.sqlInJavaSource(source);
