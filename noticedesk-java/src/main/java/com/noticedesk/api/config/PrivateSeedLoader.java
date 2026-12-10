@@ -39,6 +39,14 @@ public class PrivateSeedLoader implements ApplicationRunner {
 
     public record SeedCounts(int cards, int templates, int stageTemplates) {}
 
+    /** Lists the loaded templates' citations in the citation library (no search, no cost); absent in some test contexts. */
+    private com.noticedesk.api.service.citations.LibraryCitationService libraryCitations;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLibraryCitations(com.noticedesk.api.service.citations.LibraryCitationService libraryCitations) {
+        this.libraryCitations = libraryCitations;
+    }
+
     private static final String UPSERT_CARD = """
             INSERT INTO issue_cards (card_id, version, title, summary, sections, period_from, period_to,
                                      stages, keywords, not_this_if, template_id, status)
@@ -112,6 +120,16 @@ public class PrivateSeedLoader implements ApplicationRunner {
             jdbcTemplate.update(UPSERT_STAGE,
                     text(s, "stage"), s.path("version").asInt(1), text(s, "effective_from"),
                     text(s, "effective_to"), status(s), json(s, "sections", "{}"));
+        }
+
+        if (libraryCitations != null) {
+            // the templates' citations are listed as library records; nothing is searched here (the one-time check is
+            // the separate admin action POST /v1/library/citations/verify)
+            try {
+                libraryCitations.sync();
+            } catch (RuntimeException e) {
+                log.warn("private seed: citation library not synced ({})", e.getClass().getSimpleName());
+            }
         }
 
         SeedCounts counts = new SeedCounts(cards.size(), templates.size(), stages.size());

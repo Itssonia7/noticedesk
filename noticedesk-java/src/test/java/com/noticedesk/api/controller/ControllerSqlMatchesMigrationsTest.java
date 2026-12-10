@@ -98,6 +98,29 @@ class ControllerSqlMatchesMigrationsTest {
     }
 
     @Test
+    void theLibraryCitationSqlNamesOnlyMigratedColumns() {
+        // V38: one verification record per distinct template citation (global catalogue, no tenant_id)
+        for (String c : List.of("citation_id", "template_id", "template_version", "card_id", "citation_text", "normalised_key",
+                "ref_class", "verify_marker", "status", "matched_title", "matched_court", "matched_date", "matched_url",
+                "matched_doc_id", "check_detail", "checked_at", "check_method", "search_count", "search_attempts", "manual_by",
+                "manual_at", "manual_source", "manual_note", "retired_at", "created_at", "updated_at")) {
+            assertTrue(schema.hasColumn("library_citations", c), "library_citations." + c);
+        }
+        assertFalse(schema.hasColumn("library_citations", "tenant_id"), "the library is global like reply_templates");
+        for (String sql : List.of(com.noticedesk.api.service.citations.JdbcLibraryCitationStore.INSERT_SQL,
+                com.noticedesk.api.service.citations.JdbcLibraryCitationStore.UPDATE_SQL,
+                com.noticedesk.api.service.citations.JdbcLibraryCitationStore.LIST_SQL,
+                com.noticedesk.api.service.citations.JdbcLibraryCitationStore.FOR_TEMPLATE_SQL,
+                com.noticedesk.api.service.citations.JdbcLibraryCitationStore.BY_KEY_SQL,
+                com.noticedesk.api.service.citations.JdbcLibraryCitationStore.BY_ID_SQL,
+                com.noticedesk.api.service.citations.JdbcLibraryCitationStore.TEMPLATES_SQL)) {
+            assertEquals(List.of(), schema.check(sql), sql);
+        }
+        assertTrue(schema.check(com.noticedesk.api.service.citations.JdbcLibraryCitationStore.INSERT_SQL.replace("manual_note", "manual_notes"))
+                .contains("unknown column library_citations.manual_notes (INSERT)"));
+    }
+
+    @Test
     void checkerAcceptsCorrectStatements() {
         assertEquals(List.of(), schema.check("""
                 SELECT d.draft_id, d.internal_partner_note, u.name AS generated_by_name
