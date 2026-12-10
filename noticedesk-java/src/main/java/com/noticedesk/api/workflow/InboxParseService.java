@@ -63,6 +63,18 @@ public class InboxParseService {
         this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
     }
 
+    /** Key of the stored parse JSON (raw_parsed_json / notices.raw_extracted_json) naming the provider that parsed it. */
+    public static final String PARSE_PROVIDER_KEY = "parse_provider";
+
+    /** The parse with {@link #PARSE_PROVIDER_KEY} added to its payload. */
+    static DocumentParsingAgent.ParsedDocument withProvider(DocumentParsingAgent.ParsedDocument p) {
+        if (p == null || p.payload() == null) return p;
+        Map<String, Object> payload = new java.util.LinkedHashMap<>(p.payload());
+        payload.put(PARSE_PROVIDER_KEY, p.providerName());
+        return new DocumentParsingAgent.ParsedDocument(payload, p.promptVersion(), p.model(), p.providerName(), p.inputTokens(),
+                p.outputTokens());
+    }
+
     /** What {@link #process} did with the row. */
     public enum Outcome { NOT_CLAIMED, PARSE_FAILED, PARSE_RETRY_LATER, ROUTING_FAILED, ROUTED, NOT_ROUTED }
 
@@ -87,9 +99,9 @@ public class InboxParseService {
                 str(row.get("ocr_provider_used")),
                 row.get("page_count") instanceof Number n ? n.intValue() : null);
 
-        DocumentParsingAgent.ParsedDocument parsed;
+        DocumentParsingAgent.ParsedDocument parsedRaw;
         try {
-            parsed = documentParsingAgent.parseDocument(input, tenantId);
+            parsedRaw = documentParsingAgent.parseDocument(input, tenantId);
         } catch (RuntimeException e) {
             boolean retry = e instanceof LlmTransientException && attempt < MAX_PARSE_ATTEMPTS;
             String reason = (retry ? "Parsing attempt " + attempt + " of " + MAX_PARSE_ATTEMPTS + " failed; it will be retried: "
@@ -106,6 +118,8 @@ public class InboxParseService {
             return retry ? Outcome.PARSE_RETRY_LATER : Outcome.PARSE_FAILED;
         }
 
+        // which provider produced the parse is kept with it (the notice page says "stub" only for a stub parse)
+        final DocumentParsingAgent.ParsedDocument parsed = withProvider(parsedRaw);
         String parsedJson;
         try {
             parsedJson = objectMapper.writeValueAsString(parsed.payload());

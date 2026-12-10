@@ -21,6 +21,7 @@ interface DocItem {
 export function NoticeTab({ data }: Props) {
   const { notice } = data;
   const docs = extractDocsRequired(notice);
+  const summary = noticeSummary(notice);
   const [checks, setChecks] = useState<DocItem[]>(
     docs.map((d) => ({ text: d, checked: false })),
   );
@@ -51,15 +52,21 @@ export function NoticeTab({ data }: Props) {
         <p className="mb-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-gold-dark">
           Notice understanding
         </p>
-        {notice.issue ? (
-          <p className="font-serif text-[15px] italic leading-relaxed text-ink">
-            {notice.issue}
-          </p>
-        ) : (
+        {parsedByStub(notice.raw_extracted_json) ? (
           <p className="font-serif text-[14px] italic text-slate">
             No structured summary yet — the document parser ran with the stub
             provider for this notice. Upload the source PDF from the inbox to
             regenerate the parsed view.
+          </p>
+        ) : summary.length > 0 ? (
+          summary.map((line, i) => (
+            <p key={i} className="font-serif text-[15px] italic leading-relaxed text-ink">
+              {line}
+            </p>
+          ))
+        ) : (
+          <p className="font-serif text-[14px] italic text-slate">
+            No summary was extracted from this notice.
           </p>
         )}
         {notice.assigned_to ? (
@@ -148,6 +155,25 @@ function extractDocsRequired(notice: NoticeDetail["notice"]): string[] {
     return ((raw as { documents_required: unknown[] }).documents_required).filter(
       (s): s is string => typeof s === "string",
     );
+  }
+  return [];
+}
+
+// The parse stores the provider that produced it (raw_extracted_json.parse_provider, written by the inbox parse).
+// Only a parse the stub provider produced is called a stub parse; a notice parsed before the provider was recorded
+// is never called one.
+function parsedByStub(raw: Record<string, unknown> | null | undefined): boolean {
+  return raw != null && raw["parse_provider"] === "stub";
+}
+
+// The notice's summary: the partner's own text (notice.issue) if set, else the issues the parser extracted
+// (notice.issues, a list of short statements).
+function noticeSummary(notice: { issue: string | null; issues: unknown }): string[] {
+  if (notice.issue && notice.issue.trim() !== "") return [notice.issue];
+  if (Array.isArray(notice.issues)) {
+    return notice.issues
+      .map((i) => (typeof i === "string" ? i : i && typeof i === "object" && "description" in i ? String((i as { description: unknown }).description) : ""))
+      .filter((s) => s.trim() !== "");
   }
   return [];
 }
