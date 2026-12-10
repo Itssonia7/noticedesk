@@ -188,6 +188,34 @@ public class DraftCheckService {
             java.math.BigDecimal v = NoticeHeaderFacts.parseAmount(statedM.group(1));
             if (v != null) statedTotals.add(v.stripTrailingZeros());
         }
+        // the reply's total against the notice's own figure: the total it states, else the sum of its demand lines; the tax
+        // part is compared tax with tax (issue amounts against the demand clauses). A notice whose only lines are tax and
+        // which states no total keeps the comparison of the stated total with both tax sums.
+        DemandTotals.Reconciliation rec = DemandTotals.reconcile(noticeText);
+        boolean taxOnly = !rec.statedFound() && rec.byKind().keySet().stream().allMatch(k -> k == DemandTotals.AmountKind.TAX);
+        if (rec.printed() != null && !taxOnly) {
+            String expected = TemplateFillService.formatIndianCurrency(rec.printed());
+            // what the reply prints (the notice block's figure is the pipeline's working value, set to the same)
+            Set<java.math.BigDecimal> printedTotals = new LinkedHashSet<>();
+            Matcher printedM = STATED_TOTAL.matcher(fullReplyHtml);
+            while (printedM.find()) {
+                java.math.BigDecimal v = NoticeHeaderFacts.parseAmount(printedM.group(1));
+                if (v != null) printedTotals.add(v.stripTrailingZeros());
+            }
+            for (java.math.BigDecimal stated : printedTotals) {
+                if (DemandTotals.differ(stated, rec.printed())) {
+                    figuresConsistent = false;
+                    figureMismatches.add("Total demand " + TemplateFillService.formatIndianCurrency(stated) + " differs from "
+                            + (rec.statedFound() ? "the total the notice states " : "the sum of the notice's demand lines ") + expected);
+                }
+            }
+            if (DemandTotals.differ(issueSum, clauseTotal)) {
+                figuresConsistent = false;
+                figureMismatches.add("The tax in the sum of the issue amounts " + TemplateFillService.formatIndianCurrency(issueSum)
+                        + " differs from the tax in the notice's demand clauses " + TemplateFillService.formatIndianCurrency(clauseTotal));
+            }
+            statedTotals.clear();
+        }
         for (java.math.BigDecimal stated : statedTotals) {
             String shown = TemplateFillService.formatIndianCurrency(stated);
             if (DemandTotals.differ(stated, issueSum)) {

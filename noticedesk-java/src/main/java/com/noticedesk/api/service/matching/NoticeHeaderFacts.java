@@ -308,10 +308,12 @@ public final class NoticeHeaderFacts {
         return null;
     }
 
-    /** "1,78,63,659" / "Rs. 5,000/-" / 5000 as an amount; null when no number. */
+    /** "1,78,63,659" / "Rs. 5,000/-" / "Rs 4.5 lakh" / 5000 as an amount ({@link IndianAmounts}); null when no number. */
     public static BigDecimal parseAmount(Object value) {
         if (value == null) return null;
         if (value instanceof Number n) return new BigDecimal(n.toString());
+        BigDecimal indian = IndianAmounts.parse(value.toString());
+        if (indian != null) return indian;
         Matcher m = Pattern.compile("\\d[\\d,]*(?:\\.\\d+)?").matcher(value.toString());
         if (!m.find()) return null;
         try {

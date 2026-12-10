@@ -60,14 +60,21 @@ class TotalDemandVerificationTest {
         Set<String> f2 = new LinkedHashSet<>();
         assertEquals(SyntheticS74Notice.TOTAL, V7DraftingPipelineService.verifyTotalDemand(SyntheticS74Notice.TOTAL,
                 SyntheticS74Notice.issues(), SyntheticS74Notice.text(), UUID.randomUUID(), n2, f2, new LinkedHashMap<>()));
-        assertTrue(f2.isEmpty() && n2.isEmpty());
+        assertFalse(f2.contains(V7DraftingPipelineService.FLAG_TOTAL_DEMAND_CORRECTED), f2.toString());
+        assertTrue(n2.stream().noneMatch(n -> n.contains("corrected")), n2.toString());
+        // (phase A1) the notice states no total: the reconciliation warning and partner-note line say so
+        assertEquals(Set.of(V7DraftingPipelineService.FLAG_TOTAL_DEMAND_RECONCILIATION), f2);
+        assertTrue(n2.stream().anyMatch(n -> n.contains("the notice states no total") && n.contains("Rs 44,94,680")), n2.toString());
     }
 
     @Test
     void figureCheck_failsAsBlock_whenTheStatedTotalDiffersFromIssuesAndDemandClauses() {
         MatchingResult wrong = SyntheticS74Notice.matching(SyntheticS74Notice.LIVE_WRONG_TOTAL);
         AssembledReplyResult r = assemble(wrong, "<p>PRAYER: drop it.</p>");
-        assertTrue(text(r, 1).contains("Rs 4,49,46,680"), "reproduces the live defect: " + text(r, 1));
+        // (phase A1) the reply prints the notice's own figure (its demand lines, to confirm), never the matcher's
+        assertFalse(text(r, 1).contains("Rs 4,49,46,680"), text(r, 1));
+        assertTrue(text(r, 1).contains("Total Demand Amount: Rs 44,94,680 " + DemandTotals.CONFIRM_COMPUTED_TOTAL), text(r, 1));
+        // the wrong figure left in the notice block is still caught
 
         DraftCheckResult c = figureCheck(wrong, r);
         assertFalse(c.passed(), c.details().toString());
@@ -93,7 +100,8 @@ class TotalDemandVerificationTest {
         AssembledReplyResult r = assemble(SyntheticS74Notice.matching(SyntheticS74Notice.TOTAL),
                 "<p>PRAYER: DROP the proposed demand of Rs. {{issue.amount_tax}}.</p>");
         String prayer = text(r, 12);
-        assertTrue(prayer.contains("DROP the proposed demand of Rs 44,94,680."), prayer);
+        // (phase A1) the notice states no total: the computed figure, marked to confirm (the [[CONFIRM]] convention)
+        assertTrue(prayer.contains("DROP the proposed demand of Rs 44,94,680 " + DemandTotals.CONFIRM_COMPUTED_TOTAL + "."), prayer);
         assertFalse(prayer.contains("MISSING"), prayer);
         // the wrong matcher figure is never put in the prayer: the notice's demand clauses are the verified total
         String fromWrong = text(assemble(SyntheticS74Notice.matching(SyntheticS74Notice.LIVE_WRONG_TOTAL),

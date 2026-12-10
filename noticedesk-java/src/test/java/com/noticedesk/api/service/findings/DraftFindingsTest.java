@@ -30,6 +30,7 @@ class DraftFindingsTest {
             (ii) interest of Rs. 30,000/- should not be recovered under Section 50;
             (iii) penalty of Rs. 12,000/- should not be imposed under Section 73(9).
             9. The noticee may file a reply within thirty days.
+            10. The total amount demanded in this notice is Rs. 1,62,000/-.
             """;
 
     /** A synthetic DRC-01 summary with a demand table instead of clauses. */

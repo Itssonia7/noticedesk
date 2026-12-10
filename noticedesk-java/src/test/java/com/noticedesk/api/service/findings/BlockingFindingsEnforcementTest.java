@@ -111,7 +111,7 @@ class BlockingFindingsEnforcementTest {
     private static Map<Integer, String> cleanText() {
         Map<Integer, String> t = new LinkedHashMap<>();
         for (int i = 1; i <= 15; i++) t.put(i, "<p>Synthetic text " + i + ".</p>");
-        t.put(1, "<p>Reply to the show cause notice under Section 73 of the CGST Act, 2017. Total Demand Amount: Rs 1,20,000</p>");
+        t.put(1, "<p>Reply to the show cause notice under Section 73 of the CGST Act, 2017. Total Demand Amount: Rs 1,62,000</p>");
         t.put(4, "<p>Issue #1: the ITC of Rs 1,20,000 is admissible.</p>"
                 + "<p>No interest under Section 50 is payable and no penalty is leviable.</p>");
         t.put(6, "<p>The conditions of Section 16 are met.</p>");
@@ -268,7 +268,7 @@ class BlockingFindingsEnforcementTest {
         Map<Integer, String> bad = cleanText();
         bad.put(1, "<p>Reply under Section 73. Total Demand Amount: Rs 12,00,000</p>");
         blocksThenFixedByEdit("CHECK_FIGURE_CONSISTENCY", bad, t -> {
-            t.put(1, "<p>Reply under Section 73. Total Demand Amount: Rs 1,20,000</p>");
+            t.put(1, "<p>Reply under Section 73. Total Demand Amount: Rs 1,62,000</p>");
             return t;
         }, ctx(List.of(issue(1, 120000.0)), List.of()), List.of());
     }

@@ -150,6 +150,8 @@ public final class DraftFindings {
             case "FLAG_HEADER_READING_DISAGREES" -> out.add(f(name, name, severity,
                     "The quick upload reading and the notice text disagree; the draft follows the notice text. "
                             + join(d.get("disagreements")), 2, d));
+            case "FLAG_TOTAL_DEMAND_RECONCILIATION" -> out.add(f(name, name, severity,
+                    String.valueOf(d.getOrDefault("message", "The total demand could not be reconciled with the notice.")), 1, d));
             case "FLAG_ISSUE_MATCHES_NOT_SAVED" -> out.add(f(name, name, severity,
                     "The issue-by-issue match record of this draft (" + d.getOrDefault("issues", "?") + " issue(s): cards chosen,"
                             + " why, facts to confirm) could not be saved, so the website cannot show it. The draft itself is"

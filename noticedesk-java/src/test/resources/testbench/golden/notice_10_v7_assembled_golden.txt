@@ -3,7 +3,7 @@
 ================================================================================
 SECTION 1: 01 Executive Summary
 ================================================================================
-Executive Summary: Reply to Notice Ref NAPA/ND/2023-24/1010 dated 05-06-2023 issued under Section 171 for GSTIN 07QQQRR7890Q1Z6. Total Demand Amount: Rs 15,00,000.
+Executive Summary: Reply to Notice Ref NAPA/ND/2023-24/1010 dated 05-06-2023 issued under Section 171 for GSTIN 07QQQRR7890Q1Z6. Total Demand Amount: Rs 15,00,000 [[CONFIRM: total demand as computed from the demand lines]].
   * Issue #1 (Section 171; amount involved: Rs 15,00,000): The Noticee denies profiteering under Section 171; the proposed amount of Rs 15,00,000, interest and penalty under Section 171(3A) are contested.
 
 
@@ -113,6 +113,7 @@ Procedural Objection Options (Partner to Select):
   * Verify the time limits for the DGAP investigation (Rule 129(6)) and for the order (Rule 133(1)).
 Stage 3 Notes:
   * Notice header read by code from the notice text (upload reading only where the text gives nothing): section Section 171, stage anti_profiteering, notice no. NAPA/ND/2023-24/1010, dated 05-06-2023, tax period not found, financial year 2022-23, authority not found, reply due 21 days from the date of receipt.
+  * Total demand reconciliation: the notice states no total; the demand lines read from the notice add up to Rs 15,00,000 (Tax Rs 15,00,000). The reply prints the computed figure, marked to confirm.
   * Code defect checks: limitation_73=ok (not applicable: not a Section 73 SCN); premature_74=ok (not applicable: not a Section 74 SCN); din=cannot_test (issuing authority not stated in the header); signature=ok (no blank signature block in the last 25 lines); drc01a_reply_time=ok (not applicable: not a DRC-01A).
   * Citation Reckitt Benckiser India Pvt Ltd v. Union of India (Delhi High Court, 2024): VERIFIED - Matched IndianKanoon judgment: Reckitt Benckiser India Private Limited vs Union Of India on 29 January, 2024
   * Issue #1 strength note: Defence rests on (i) the absence of a stated computation period and method, (ii) the gap between the 2017 rate change and FY 2022-23, and (iii) the prospective operation of Section 171(3A). Cost data justifying the base price revision is the critical evidence; without it the defence is weak on merits. Partner to verify jurisdiction: anti-profiteering functions were transferred to the Competition Commission of India from 01-12-2022, while this notice is issued in the name of the National Anti-Profiteering Authority on 05-06-2023.
@@ -123,17 +124,19 @@ CHECK_EVERY_ISSUE_ANSWERED | PASS | block | {total_issues=1, unanswered_issues=[
 CHECK_PARA_MAP_ANSWERED | PASS | block | {para_map_categories=[demand, directions, issue, record]}
 CHECK_FIGURE_CONSISTENCY | PASS | block | {demand_clauses=Rs 15,00,000, issue_sum=Rs 15,00,000, mismatches=[]}
 CHECK_NO_UNRESOLVED_PLACEHOLDERS | PASS | block | {internal_text=[], null_values=[], stray_markers=[], unresolved_placeholders=[], unresolved_refs=[]}
-CHECK_MARKERS_LIST | FAIL | block | {confirm_count=0, confirm_markers=[], missing_count=2, missing_markers=[date_of_receipt, reasons_and_cost_data_for_base_price_revision], pending_ai_count=0, pending_ai_markers=[]}
+CHECK_MARKERS_LIST | FAIL | block | {confirm_count=1, confirm_markers=[total demand as computed from the demand lines], missing_count=2, missing_markers=[date_of_receipt, reasons_and_cost_data_for_base_price_revision], pending_ai_count=0, pending_ai_markers=[]}
 CHECK_NO_DUPLICATE_BLOCKS | PASS | warn | {total_rendered_blocks=6, unique_rendered_blocks=6}
 CHECK_PROCEEDING_CONSISTENT | PASS | block | {notice_section=Section 171, problems=[], stage=anti_profiteering}
 CHECK_AI_CITATIONS_VERIFIED | PASS | block | {total=1, unverified=[]}
 CHECK_AI_CITATIONS_REMOVED | PASS | warn | {removed=[]}
-CHECK_ASSUMED_FACTS | PASS | warn | {assumed_count=0, assumed_facts=[], assumed_facts_detail=[], confirm_count=0, confirm_markers=[]}
+CHECK_ASSUMED_FACTS | FAIL | warn | {assumed_count=0, assumed_facts=[], assumed_facts_detail=[], confirm_count=1, confirm_markers=[total demand as computed from the demand lines]}
+FLAG_TOTAL_DEMAND_RECONCILIATION | FAIL | warn | {breakdown=Tax Rs 15,00,000, demand_lines_total=Rs 15,00,000, flag=warn:total_demand_reconciliation, message=The notice does not state a total demand. The reply prints Rs 15,00,000, the sum of the demand lines read from the notice (Tax Rs 15,00,000), marked [[CONFIRM]]: check it against the notice before filing., printed=Rs 15,00,000, stated_text=null, stated_total=null}
 FLAG_MISSING_DATE_OF_RECEIPT | FAIL | warn | {flag=warn:missing_date_of_receipt}
 Missing Data Markers:
   * date_of_receipt (severity: block)
   * reasons_and_cost_data_for_base_price_revision (severity: block)
-Facts to confirm with the client: None
+Facts to confirm with the client:
+  * total demand as computed from the demand lines (severity: warn)
 Pending AI Markers: None
 
 
@@ -144,7 +147,7 @@ SECTION 14: 14 Client Summary
 --- Client Summary ---
 Notice Type: Notice under Section 171
 Notice Reference: NAPA/ND/2023-24/1010 dated 05-06-2023
-Total Amount Demanded: Rs 15,00,000
+Total Amount Demanded: Rs 15,00,000 [[CONFIRM: total demand as computed from the demand lines]]
 Reply Due Date: Within 21 days from receipt (date of receipt: [[MISSING: date_of_receipt]])
 Documents Required from Client:
   * Price lists for the television models before and after 15-11-2017

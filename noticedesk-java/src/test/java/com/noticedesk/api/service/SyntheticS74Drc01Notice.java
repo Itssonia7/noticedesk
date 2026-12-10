@@ -24,7 +24,7 @@ import static org.mockito.Mockito.*;
  * applicable", a Section 74 penalty equal to the tax and a stated total of Rs 89,89,360. Same structure as the notice of
  * the 10 December live test; every name and number is synthetic (GSTIN from .githooks/allowed_ids.txt).
  */
-final class SyntheticS74Notice {
+final class SyntheticS74Drc01Notice {
 
     static final String GSTIN = "27AAACA1234A1Z5";
     static final String PAN = "AAACA1234A";
@@ -34,7 +34,7 @@ final class SyntheticS74Notice {
     static final UUID DRAFT = UUID.fromString("00000000-0000-4000-8000-0000000074b1");
     static final String TENANT = "00000000-0000-4000-8000-00000000000a";
 
-    private SyntheticS74Notice() {}
+    private SyntheticS74Drc01Notice() {}
 
     static String text() {
         try {

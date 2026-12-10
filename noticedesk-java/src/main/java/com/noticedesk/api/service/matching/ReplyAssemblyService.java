@@ -199,7 +199,14 @@ public class ReplyAssemblyService {
                 : noticeInfo != null && noticeInfo.financialYear() != null && !noticeInfo.financialYear().isBlank()
                 ? noticeInfo.financialYear() : null;
         String fyPhrase = fy != null ? NoticeHeaderFacts.financialYearPhrase(fy) : "Financial Year [[MISSING: financial_year]]";
-        String totalDemand = noticeInfo != null && noticeInfo.totalDemandAmount() != null
+        // the total the notice states (the officer's figure); else the pipeline's figure (the sum of the demand lines read
+        // from the notice) marked to confirm
+        DemandTotals.Reconciliation demandRec = DemandTotals.reconcile(input != null ? input.noticeOcrExcerpt() : null);
+        String totalDemand = demandRec.statedFound()
+                ? TemplateFillService.formatIndianCurrency(demandRec.stated().amount())
+                : demandRec.linesSum() != null
+                ? TemplateFillService.formatIndianCurrency(demandRec.linesSum()) + " " + DemandTotals.CONFIRM_COMPUTED_TOTAL
+                : noticeInfo != null && noticeInfo.totalDemandAmount() != null
                 ? TemplateFillService.formatIndianCurrency(BigDecimal.valueOf(noticeInfo.totalDemandAmount()))
                 : "[[MISSING: total_demand]]";
         // a refund notice proposes to reject a refund: the amount is the sum of its grounds, never a "demand"
@@ -423,7 +430,11 @@ public class ReplyAssemblyService {
             // the prayer's "proposed demand of Rs {{issue.amount_tax}}": the total tax demand when code can verify it
             java.math.BigDecimal verified = DemandTotals.verifiedTotal(noticeInfo, matchedIssues,
                     input != null ? input.noticeOcrExcerpt() : null);
-            if (verified != null) {
+            if (demandRec.printed() != null && !totalDemand.startsWith("[[")) {
+                // the same figure as the executive summary: the notice's stated total, else the computed one to confirm
+                stageVars.put("issue.amount_tax", totalDemand);
+                stageVars.put("notice.total_demand_amount", totalDemand);
+            } else if (verified != null) {
                 stageVars.put("issue.amount_tax", TemplateFillService.formatIndianCurrency(verified));
                 stageVars.put("notice.total_demand_amount", TemplateFillService.formatIndianCurrency(verified));
             }
@@ -539,7 +550,8 @@ public class ReplyAssemblyService {
         }
         sec13.append("<!-- CHECK_RESULTS_PLACEHOLDER -->");
         sec13.append(layoutMeta(input, noticeInfo, matchedIssues, substantiveIssues, defectIssues, ai, docLabel, docKind, noticeSec,
-                noticeRef, noticeDate, gstin, clientName, fy, fyPhrase, taxPeriod, refundNotice ? null : totalDemand, paraMetas, cardTitles(matchedIssues)).toComment());
+                noticeRef, noticeDate, gstin, clientName, fy, fyPhrase, taxPeriod, refundNotice ? null : taxTotalForTable(demandRec, totalDemand),
+                paraMetas, cardTitles(matchedIssues)).toComment());
         rawSections.add(new AssembledSection(13, "13 Internal Partner Note", sec13.toString()));
 
         // ---------------------------------------------------------------- Section 14
@@ -1374,6 +1386,16 @@ public class ReplyAssemblyService {
     }
 
     // ------------------------------------------------------------------ Helpers
+
+    /**
+     * The "Total tax demand" row of the reply's summary table (late fee, interest and penalty follow on rows of their
+     * own): the tax the notice's demand lines state; the printed total when the notice has no tax line.
+     */
+    static String taxTotalForTable(DemandTotals.Reconciliation rec, String printedTotal) {
+        BigDecimal tax = rec != null ? rec.byKind().get(DemandTotals.AmountKind.TAX) : null;
+        if (tax != null) return TemplateFillService.formatIndianCurrency(tax);
+        return printedTotal;
+    }
 
     /** The provision the notice is issued under, from the notice record; never a stage default. */
     public static String noticeSection(DraftingAgent.DraftingInput input) {

@@ -44,11 +44,11 @@ class V7HeaderFromNoticeTextTest {
     @Test
     @SuppressWarnings("unchecked")
     void aSection74NoticeWithADrc01SummaryIsDraftedForTheSection74Proceeding() {
-        NamedParameterJdbcTemplate jdbc = SyntheticS74Notice.db("DRC-01");
-        V7DraftRunner r = SyntheticS74Notice.runner(jdbc, 4494680.0);
+        NamedParameterJdbcTemplate jdbc = SyntheticS74Drc01Notice.db("DRC-01");
+        V7DraftRunner r = SyntheticS74Drc01Notice.runner(jdbc, 4494680.0);
         DraftFindingsService findings = mock(DraftFindingsService.class);
         r.setFindingsService(findings);
-        r.run(SyntheticS74Notice.job());
+        r.run(SyntheticS74Drc01Notice.job());
 
         Map<String, Object> stored = completed(jdbc);
         String sections = (String) stored.get("sections");
@@ -82,11 +82,11 @@ class V7HeaderFromNoticeTextTest {
 
     @Test
     void withoutADisagreementThereIsNoWarning() {
-        NamedParameterJdbcTemplate jdbc = SyntheticS74Notice.db("scn_74");
-        V7DraftRunner r = SyntheticS74Notice.runner(jdbc, 4494680.0);
+        NamedParameterJdbcTemplate jdbc = SyntheticS74Drc01Notice.db("scn_74");
+        V7DraftRunner r = SyntheticS74Drc01Notice.runner(jdbc, 4494680.0);
         DraftFindingsService findings = mock(DraftFindingsService.class);
         r.setFindingsService(findings);
-        r.run(SyntheticS74Notice.job());
+        r.run(SyntheticS74Drc01Notice.job());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<DraftCheckResult>> checks = ArgumentCaptor.forClass(List.class);
         verify(findings).storeForNewDraft(any(), any(), any(), checks.capture(), any(), any());
@@ -96,7 +96,7 @@ class V7HeaderFromNoticeTextTest {
     @Test
     void theLaptopRunnerAndTheWebsiteReadTheSameHeader() {
         // the runner's bench header reader delegates to NoticeHeaderReader: one reading for both paths
-        String text = SyntheticS74Notice.text();
+        String text = SyntheticS74Drc01Notice.text();
         NoticeHeaderReader.Reading r = NoticeHeaderReader.read(text);
         assertEquals(r.section().value(), BenchNoticeHeader.section(text));
         assertEquals(r.noticeNumber(), BenchNoticeHeader.reference(text));
@@ -106,19 +106,19 @@ class V7HeaderFromNoticeTextTest {
 
     @Test
     void theLegalNameIsRestoredWithItsSuffix() {
-        String text = SyntheticS74Notice.text();
-        KnownIdentifiers k = new KnownIdentifiers().add(AnonymisationMap.KIND_TAXPAYER_NAME, SyntheticS74Notice.LEGAL_NAME);
+        String text = SyntheticS74Drc01Notice.text();
+        KnownIdentifiers k = new KnownIdentifiers().add(AnonymisationMap.KIND_TAXPAYER_NAME, SyntheticS74Drc01Notice.LEGAL_NAME);
         V7DraftPipelineService.PreparedNotice n = V7DraftPipelineService.prepare(text, k);
         assertFalse(n.text().contains("Private Limited"), "the suffix went into the placeholder");
         String placeholder = n.map().entries().stream().filter(e -> e.kind().equals(AnonymisationMap.KIND_TAXPAYER_NAME))
                 .findFirst().orElseThrow().placeholder();
-        assertEquals("M/s " + SyntheticS74Notice.LEGAL_NAME, n.restore("M/s " + placeholder));
+        assertEquals("M/s " + SyntheticS74Drc01Notice.LEGAL_NAME, n.restore("M/s " + placeholder));
 
         // a notice that never writes the suffix: the firm's record gives the full legal name
-        String short_ = text.replace(SyntheticS74Notice.LEGAL_NAME, "Sahyadri Cement Depot");
+        String short_ = text.replace(SyntheticS74Drc01Notice.LEGAL_NAME, "Sahyadri Cement Depot");
         V7DraftPipelineService.PreparedNotice s = V7DraftPipelineService.prepare(short_, k);
         List<String> values = new ArrayList<>();
         s.map().entries().forEach(e -> { if (e.kind().equals(AnonymisationMap.KIND_TAXPAYER_NAME)) values.add(e.value()); });
-        assertEquals(List.of(SyntheticS74Notice.LEGAL_NAME), values);
+        assertEquals(List.of(SyntheticS74Drc01Notice.LEGAL_NAME), values);
     }
 }

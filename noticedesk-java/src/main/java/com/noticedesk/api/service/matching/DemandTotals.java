@@ -27,9 +27,21 @@ public final class DemandTotals {
     private static final Pattern WHY_ANCHOR = Pattern.compile("(?is)show\\s+cause\\b.{0,400}?\\bwhy\\b");
     /** The next numbered paragraph ("9. The noticee may ...") ends the demand clauses. */
     private static final Pattern NEXT_PARA = Pattern.compile("(?m)^\\s*\\d{1,2}\\.\\s+[A-Z]");
-    private static final Pattern CLAUSE_MARK = Pattern.compile("(?i)(?:^|\\s)\\(\\s*(?:[ivx]{1,5}|[a-h])\\s*\\)\\s*");
+    /**
+     * A clause mark: "(i)" .. "(xv)", "(a)" .. "(h)" after a space or at a line start, and "(1)" .. "(99)" only at a line
+     * start (a notice that numbers its demand clauses; "Section 74(1)" and "74 (1)" in running text are not marks).
+     */
+    private static final Pattern CLAUSE_MARK = Pattern.compile(
+            "(?im)(?:^|\\s)\\(\\s*(?:[ivx]{1,5}|[a-h])\\s*\\)\\s*|^[ \\t]*\\(\\s*\\d{1,2}\\s*\\)\\s*");
     private static final Pattern AMOUNT = Pattern.compile(
-            "(?i)(?:\\bRs\\b\\.?|\\bINR\\b|₹)\\s*(\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)");
+            "(?i)(?:\\bRs\\b\\.?|\\bINR\\b|₹)\\s*(\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d{1,2})?|\\d+(?:\\.\\d{1,2})?)"
+            + "(?:\\s*/-)?(?:\\s*(?:lakhs?|lacs?|crores?|cr\\b\\.?))?");
+
+    /** The value of an {@link #AMOUNT} match, a lakh / crore unit applied ({@link IndianAmounts}). */
+    private static BigDecimal amountOf(Matcher m) {
+        BigDecimal v = IndianAmounts.parse(m.group());
+        return v != null ? v : amountOf(m);
+    }
     private static final Pattern NOT_TAX = Pattern.compile("(?i)\\binterest\\b|\\bpenalt|\\blate\\s+fee|\\bfine\\b|\\bredemption\\b");
     private static final Pattern DEMAND_VERB = Pattern.compile("(?i)demand|recover|\\bpaid\\b|\\bpay\\b|payable|revers|disallow");
     private static final int MAX_CLAUSE_CHARS = 4000;
@@ -55,7 +67,7 @@ public final class DemandTotals {
                 if (!m.find()) continue;
                 if (NOT_TAX.matcher(c.substring(0, m.start())).find()) continue;
                 if (!DEMAND_VERB.matcher(c).find()) continue;
-                BigDecimal v = NoticeHeaderFacts.parseAmount(m.group(1));
+                BigDecimal v = amountOf(m);
                 if (v == null || v.signum() <= 0) continue;
                 sum = sum == null ? v : sum.add(v);
             }
@@ -220,7 +232,7 @@ public final class DemandTotals {
             int cut = Math.max(before.lastIndexOf(". "), before.lastIndexOf("; "));
             if (cut >= 0) before = before.substring(cut + 1);
             AmountKind k = lastLabel(before);
-            BigDecimal a = NoticeHeaderFacts.parseAmount(m.group(1));
+            BigDecimal a = amountOf(m);
             if (a != null && a.signum() > 0) out.add(new Labelled(k, a));
             prev = m.end();
         }
@@ -305,7 +317,7 @@ public final class DemandTotals {
                 if (k == AmountKind.TAX) continue;
                 m.reset();
                 while (m.find()) {
-                    BigDecimal v = NoticeHeaderFacts.parseAmount(m.group(1));
+                    BigDecimal v = amountOf(m);
                     if (v == null || v.signum() <= 0) continue;
                     Matcher sec = SECTION_AFTER.matcher(c.substring(m.end()));
                     String section = sec.find() ? sec.group(1).replaceAll("\\s+", " ") : null;
@@ -333,7 +345,7 @@ public final class DemandTotals {
     private static final Pattern DEMAND_TABLE_HEADING = Pattern.compile("(?im)^.*\\b(?:details|summary|statement|computation)\\s+of\\s+(?:the\\s+)?demand\\b.*$|^\\s*demand\\s*:?\\s*$");
     /** A demand table row: a label word then an amount ("Tax Rs 1,20,000", "IGST  1,20,000", "Interest: 30,000"). */
     private static final Pattern TABLE_ROW = Pattern.compile(
-            "(?i)^\\s*(tax|igst|cgst|sgst|utgst|cess|itc|interest|penalty|late\\s*fees?)\\b[^\\d\\n]{0,40}?(?:Rs\\.?|INR|₹)?\\s*(\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d{1,2})?|\\d{3,}(?:\\.\\d{1,2})?)");
+            "(?i)^\\s*(tax|igst|cgst|sgst|utgst|cess|itc|interest|penalty|late\\s*fees?)\\b[^\\d\\n]{0,40}?(?:Rs\\.?|INR|₹)?\\s*((?:\\d{1,3}(?:,\\d{2,3})+(?:\\.\\d{1,2})?|\\d{3,}(?:\\.\\d{1,2})?)(?:\\s*/-)?(?:\\s*(?:lakhs?|lacs?|crores?|cr\\b\\.?))?|\\d{1,3}(?:\\.\\d{1,4})?\\s*(?:lakhs?|lacs?|crores?|cr\\b\\.?))");
     private static final Pattern SECTION_IN = Pattern.compile("(?i)\\b(?:under|u/s\\.?)\\s+(?:section\\s+)?(\\d{1,3}[A-Z]?(?:\\s*\\(\\s*\\d+\\s*\\))?)");
 
     /**
@@ -365,7 +377,7 @@ public final class DemandTotals {
                 String section = sec.find() ? sec.group(1).replaceAll("\\s+", "") : null;
                 m.reset();
                 while (m.find()) {
-                    BigDecimal v = NoticeHeaderFacts.parseAmount(m.group(1));
+                    BigDecimal v = amountOf(m);
                     if (v == null || v.signum() <= 0) continue;
                     AmountKind kind = k == AmountKind.TAX ? AmountKind.TAX : lastLabel(c.substring(0, m.start()));
                     found.add(new DemandLine(kind, v, section, snippet));
@@ -483,6 +495,142 @@ public final class DemandTotals {
 
     public static BigDecimal of(Double d) {
         return d != null ? BigDecimal.valueOf(d) : null;
+    }
+
+    // ------------------------------------------------------------------ the notice's stated total and the reconciliation
+
+    /** The total the notice itself states, as written, and where. */
+    public record StatedTotal(BigDecimal amount, boolean approximate, String text) {}
+
+    /** "Total" / "Grand total" / "Total demand" row of a demand table (a line that starts with the word). */
+    private static final Pattern TOTAL_ROW = Pattern.compile(
+            "(?im)^[ \\t|]*(?:grand\\s+)?total(?:\\s+(?:demand|amount|amount\\s+demanded|payable))?\\b[^\\n\\d₹]{0,30}?((?:Rs\\.?|INR|₹)?\\s*[\\d][^\\n]*)$");
+    /** Prose: "the total amount demanded ... is Rs X", "total demand of Rs X", "aggregating to Rs X". */
+    private static final Pattern TOTAL_PROSE = Pattern.compile(
+            "(?is)\\b(?:total\\s+(?:amount\\s+(?:demanded|payable|of\\s+demand)|demand(?:\\s+amount)?|(?:tax\\s+)?liability)|aggregating\\s+to|amounting\\s+in\\s+all\\s+to)\\b[^.\\n]{0,80}?((?:Rs\\.?|INR|₹)\\s*\\d[\\d,]*(?:\\.\\d+)?(?:\\s*/-)?(?:\\s*(?:lakhs?|lacs?|crores?|cr\\b\\.?))?)");
+
+    /**
+     * The total demand the notice itself states: the "Total" row of its demand table (the DRC-01 summary), else a
+     * sentence that states the total ("The total amount demanded in this notice is Rs ..."). Null when the notice states
+     * no total. Only an amount with a currency marker, grouping or a lakh / crore unit is read.
+     */
+    public static StatedTotal statedTotal(String text) {
+        if (text == null || text.isBlank()) return null;
+        Matcher h = DEMAND_TABLE_HEADING.matcher(text);
+        if (h.find()) {
+            String tail = text.substring(h.end(), Math.min(text.length(), h.end() + 2000));
+            Matcher row = TOTAL_ROW.matcher(tail);
+            if (row.find()) {
+                IndianAmounts.Amount a = IndianAmounts.first(row.group(1), true);
+                if (a != null && a.value().signum() > 0) return new StatedTotal(a.value(), a.approximate(), row.group().trim());
+            }
+        }
+        Matcher p = TOTAL_PROSE.matcher(text);
+        while (p.find()) {
+            IndianAmounts.Amount a = IndianAmounts.first(p.group(1), true);
+            if (a != null && a.value().signum() > 0) {
+                String sentence = p.group().replaceAll("\\s+", " ").trim();
+                return new StatedTotal(a.value(), a.approximate(), sentence.length() > 200 ? sentence.substring(0, 197) + "..." : sentence);
+            }
+        }
+        return null;
+    }
+
+    /** "interest as applicable", "interest at the applicable rate": a kind the notice demands without an amount. */
+    private static final Pattern INTEREST_UNQUANTIFIED = Pattern.compile(
+            "(?i)\\binterest\\b[^.;\\n]{0,40}?\\b(?:as\\s+applicable|applicable\\s+rate|at\\s+the\\s+(?:appropriate|applicable)\\s+rate|to\\s+be\\s+(?:computed|calculated))");
+
+    /** "penalty equal to the tax" with no amount of its own. */
+    private static final Pattern PENALTY_EQUAL_TO_TAX = Pattern.compile("(?i)\\bpenalty\\s+(?:equal|equivalent)\\s+to\\s+(?:the\\s+)?tax\\b");
+
+    /** The marker printed after a total the notice does not state (the existing [[CONFIRM: ...]] convention). */
+    public static final String CONFIRM_COMPUTED_TOTAL = "[[CONFIRM: total demand as computed from the demand lines]]";
+
+    /**
+     * The total demand reconciled by code: (a) the total the notice states ({@link #statedTotal}) and (b) the sum of
+     * the demand lines read from the notice ({@link #demandLines}), with tax, interest, penalty and late fee kept apart.
+     * The draft prints (a); when the notice states none, (b) with a [[CONFIRM]] marker.
+     */
+    public record Reconciliation(StatedTotal stated, BigDecimal linesSum, Map<AmountKind, BigDecimal> byKind,
+                                 boolean interestUnquantified, boolean penaltyUnquantified, List<DemandLine> lines) {
+
+        /** The figure the reply prints: the notice's stated total, else the sum of its demand lines; null when neither. */
+        public BigDecimal printed() {
+            return stated != null ? stated.amount() : linesSum;
+        }
+
+        public boolean statedFound() {
+            return stated != null;
+        }
+
+        /**
+         * True when both are known and differ: by more than a rupee, or by more than 1% when the notice wrote its total
+         * in lakh / crore (a rounded figure).
+         */
+        public boolean differ() {
+            if (stated == null || linesSum == null) return false;
+            if (stated.approximate()) return DemandTotals.differ(stated.amount(), linesSum);
+            return stated.amount().subtract(linesSum).abs().compareTo(BigDecimal.ONE) > 0;
+        }
+
+        /** True when the partner must look: the figures differ, or the notice states no total. */
+        public boolean needsWarning() {
+            return printed() != null && (!statedFound() || differ());
+        }
+
+        /** "Tax Rs 44,94,680 + Penalty Rs 44,94,680 (+ interest as applicable, not quantified)". */
+        public String breakdown() {
+            List<String> parts = new ArrayList<>();
+            byKind.forEach((k, v) -> parts.add(k.label() + " " + fmt(v)));
+            String s = String.join(" + ", parts);
+            if (interestUnquantified && !byKind.containsKey(AmountKind.INTEREST)) {
+                s += (s.isEmpty() ? "" : " ") + "(+ interest as applicable, not quantified in the notice)";
+            }
+            if (penaltyUnquantified && !byKind.containsKey(AmountKind.PENALTY)) {
+                s += (s.isEmpty() ? "" : " ") + "(+ penalty equal to the tax, not stated as an amount)";
+            }
+            return s;
+        }
+
+        /** The partner-note line: both figures and whether they agree. */
+        public String noteLine() {
+            StringBuilder sb = new StringBuilder("Total demand reconciliation: ");
+            sb.append(stated != null ? "the notice states " + fmt(stated.amount()) + " (\"" + stated.text() + "\")"
+                    : "the notice states no total");
+            sb.append("; the demand lines read from the notice add up to ")
+                    .append(linesSum != null ? fmt(linesSum) + " (" + breakdown() + ")" : "nothing readable");
+            if (stated != null && linesSum != null) sb.append(differ() ? ". THE TWO FIGURES DIFFER: check the notice." : ". The two agree.");
+            if (stated == null && linesSum != null) sb.append(". The reply prints the computed figure, marked to confirm.");
+            else sb.append(" The reply prints the notice's stated total.");
+            return sb.toString();
+        }
+
+        /** The warning text (plain English, both amounts), or null when none is needed. */
+        public String warning() {
+            if (!needsWarning()) return null;
+            if (!statedFound()) {
+                return "The notice does not state a total demand. The reply prints " + fmt(linesSum)
+                        + ", the sum of the demand lines read from the notice (" + breakdown()
+                        + "), marked [[CONFIRM]]: check it against the notice before filing.";
+            }
+            return "The total the notice states, " + fmt(stated.amount()) + ", differs from the sum of the demand lines read from"
+                    + " the notice, " + fmt(linesSum) + " (" + breakdown() + "). The reply prints the notice's figure, "
+                    + fmt(stated.amount()) + ", as the officer wrote it; check which is right before filing.";
+        }
+    }
+
+    /** The {@link Reconciliation} of a notice text (both figures may be null when the text gives neither). */
+    public static Reconciliation reconcile(String text) {
+        List<DemandLine> lines = demandLines(text);
+        Map<AmountKind, BigDecimal> byKind = new java.util.EnumMap<>(AmountKind.class);
+        BigDecimal sum = null;
+        for (DemandLine l : lines) {
+            byKind.merge(l.kind(), l.amount(), BigDecimal::add);
+            sum = sum == null ? l.amount() : sum.add(l.amount());
+        }
+        boolean interestOpen = text != null && INTEREST_UNQUANTIFIED.matcher(text).find();
+        boolean penaltyOpen = text != null && PENALTY_EQUAL_TO_TAX.matcher(text).find();
+        return new Reconciliation(statedTotal(text), sum, byKind, interestOpen, penaltyOpen, lines);
     }
 
     /**

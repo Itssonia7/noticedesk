@@ -3,7 +3,7 @@
 ================================================================================
 SECTION 1: 01 Executive Summary
 ================================================================================
-Executive Summary: Reply to Notice Ref SCN/GJ/2023-24/707 dated 22-10-2023 issued under Section 73 for GSTIN 24KKKLL5678K1Z3. Total Demand Amount: Rs 4,00,000.
+Executive Summary: Reply to Notice Ref SCN/GJ/2023-24/707 dated 22-10-2023 issued under Section 73 for GSTIN 24KKKLL5678K1Z3. Total Demand Amount: Rs 4,00,000 [[CONFIRM: total demand as computed from the demand lines]].
   * Issue #1 (Section 16; amount involved: Rs 4,00,000): Input Tax Credit of Rs 4,00,000 on capital goods is admissible: Rule 46 does not require machine serial or chassis numbers on a tax invoice.
   * Issue #2: [[PARTNER: AI draft failed — write manually]]
 
@@ -116,6 +116,7 @@ Procedural Objection Options (Partner to Select):
   * Verify the limitation period under Section 73(10).
 Stage 3 Notes:
   * Notice header read by code from the notice text (upload reading only where the text gives nothing): section Section 73, stage scn_73, notice no. SCN/GJ/2023-24/707, dated 22-10-2023, tax period not found, financial year 2023-24, authority Superintendent of Central Tax, reply due 30 days from the date of service.
+  * Total demand reconciliation: the notice states no total; the demand lines read from the notice add up to Rs 4,00,000 (Tax Rs 4,00,000). The reply prints the computed figure, marked to confirm.
   * Code defect checks: limitation_73=ok (SCN 22.10.2023 vs Section 73 SCN deadline 30.09.2027 for FY 2023-24); premature_74=ok (not applicable: not a Section 74 SCN); din=defect (central-tax document dated 22.10.2023: no DIN line, on/after 08.11.2019); signature=ok (no blank signature block in the last 25 lines); drc01a_reply_time=ok (not applicable: not a DRC-01A).
   * Issue #2: defect added by code check din (central-tax document dated 22.10.2023: no DIN line, on/after 08.11.2019); card NDK-141.
   * Issue #2 (full): no usable template, written by the new-issue writer.
@@ -128,10 +129,11 @@ CHECK_EVERY_ISSUE_ANSWERED | PASS | block | {total_issues=2, unanswered_issues=[
 CHECK_PARA_MAP_ANSWERED | PASS | block | {para_map_categories=[demand, directions, issue, record]}
 CHECK_FIGURE_CONSISTENCY | PASS | block | {demand_clauses=Rs 4,00,000, issue_sum=Rs 4,00,000, mismatches=[]}
 CHECK_NO_UNRESOLVED_PLACEHOLDERS | PASS | block | {internal_text=[], null_values=[], stray_markers=[], unresolved_placeholders=[], unresolved_refs=[]}
-CHECK_MARKERS_LIST | FAIL | block | {confirm_count=0, confirm_markers=[], missing_count=4, missing_markers=[date_of_receipt, invoice_numbers_and_dates, goods_receipt_evidence, date_of_service], pending_ai_count=0, pending_ai_markers=[]}
+CHECK_MARKERS_LIST | FAIL | block | {confirm_count=1, confirm_markers=[total demand as computed from the demand lines], missing_count=4, missing_markers=[date_of_receipt, invoice_numbers_and_dates, goods_receipt_evidence, date_of_service], pending_ai_count=0, pending_ai_markers=[]}
 CHECK_NO_DUPLICATE_BLOCKS | PASS | warn | {total_rendered_blocks=7, unique_rendered_blocks=7}
 CHECK_PROCEEDING_CONSISTENT | PASS | block | {notice_section=Section 73, problems=[], stage=scn_73}
-CHECK_ASSUMED_FACTS | PASS | warn | {assumed_count=0, assumed_facts=[], assumed_facts_detail=[], confirm_count=0, confirm_markers=[]}
+CHECK_ASSUMED_FACTS | FAIL | warn | {assumed_count=0, assumed_facts=[], assumed_facts_detail=[], confirm_count=1, confirm_markers=[total demand as computed from the demand lines]}
+FLAG_TOTAL_DEMAND_RECONCILIATION | FAIL | warn | {breakdown=Tax Rs 4,00,000, demand_lines_total=Rs 4,00,000, flag=warn:total_demand_reconciliation, message=The notice does not state a total demand. The reply prints Rs 4,00,000, the sum of the demand lines read from the notice (Tax Rs 4,00,000), marked [[CONFIRM]]: check it against the notice before filing., printed=Rs 4,00,000, stated_text=null, stated_total=null}
 FLAG_AI_DRAFT_FAILED | FAIL | block | {flag=block:ai_draft_failed}
 FLAG_MISSING_DATE_OF_RECEIPT | FAIL | warn | {flag=warn:missing_date_of_receipt}
 DEFECT_ADDED_BY_CODE#2 | FAIL | info | {flag=info:defect_added_by_code, issue_no=2}
@@ -140,7 +142,8 @@ Missing Data Markers:
   * invoice_numbers_and_dates (severity: block)
   * goods_receipt_evidence (severity: block)
   * date_of_service (severity: block)
-Facts to confirm with the client: None
+Facts to confirm with the client:
+  * total demand as computed from the demand lines (severity: warn)
 Pending AI Markers: None
 
 
@@ -151,7 +154,7 @@ SECTION 14: 14 Client Summary
 --- Client Summary ---
 Notice Type: Show Cause Notice under Section 73
 Notice Reference: SCN/GJ/2023-24/707 dated 22-10-2023
-Total Amount Demanded: Rs 4,00,000
+Total Amount Demanded: Rs 4,00,000 [[CONFIRM: total demand as computed from the demand lines]]
 Reply Due Date: Within 30 days from service (date of service: [[MISSING: date_of_service]])
 Documents Required from Client:
   * Purchase tax invoices for the generator units and mobile crane equipment on which the credit was availed

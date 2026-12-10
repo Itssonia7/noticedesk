@@ -1182,18 +1182,48 @@ public class V7DraftingPipelineService {
     /** Warn flag: the matcher's total demand was replaced by the total of the notice's demand clauses / issue amounts. */
     public static final String FLAG_TOTAL_DEMAND_CORRECTED = "warn:total_demand_corrected";
 
+    /** Warn flag: the notice's stated total and the sum of its demand lines differ, or the notice states no total. */
+    public static final String FLAG_TOTAL_DEMAND_RECONCILIATION = "warn:total_demand_reconciliation";
+
     /**
-     * The total demand the draft states: the sum of the notice's demand clauses ({@link DemandTotals#fromDemandClauses})
-     * when the text has them, else the matcher's figure, else the sum of the issue amounts. A matcher figure more than 1%
-     * away from the chosen one is replaced, with a partner note and {@link #FLAG_TOTAL_DEMAND_CORRECTED}.
+     * The total demand the draft states, reconciled by code from the notice text ({@link DemandTotals#reconcile}): the
+     * total the notice itself states, else the sum of the demand lines read from it (printed with a [[CONFIRM]] marker
+     * by the assembly). Both figures go to the partner note; when they differ, or the notice states no total, a warning
+     * ({@link #FLAG_TOTAL_DEMAND_RECONCILIATION}) carries both amounts. The matcher's figure (a model output) is used
+     * only when the text yields neither, and then only when the issue amounts confirm it; a matcher figure that differs
+     * from the chosen one is noted and flagged {@link #FLAG_TOTAL_DEMAND_CORRECTED}. The upload parse's total is never
+     * used.
      */
     static Double verifyTotalDemand(Double stated, List<MatchedIssue> issues, String text, UUID noticeId, List<String> notes,
                                     Set<String> flags, Map<String, Map<String, Object>> flagDetails) {
-        java.math.BigDecimal clauses = DemandTotals.fromDemandClauses(text);
+        DemandTotals.Reconciliation rec = DemandTotals.reconcile(text);
         java.math.BigDecimal issueSum = DemandTotals.sumOfIssueAmounts(issues, text);
-        java.math.BigDecimal chosen = clauses != null ? clauses : stated != null ? DemandTotals.of(stated) : issueSum;
-        if (chosen == null) return stated;
-        String source = clauses != null ? "the notice's demand clauses" : stated != null ? "the matcher" : "the sum of the issue amounts";
+        java.math.BigDecimal chosen = rec.printed();
+        String source;
+        if (chosen != null) {
+            source = rec.statedFound() ? "the total the notice states" : "the sum of the notice's demand lines";
+            notes.add(HtmlSanitizer.sanitize(rec.noteLine()));
+            if (rec.needsWarning()) {
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("flag", FLAG_TOTAL_DEMAND_RECONCILIATION);
+                d.put("stated_total", rec.statedFound() ? TemplateFillService.formatIndianCurrency(rec.stated().amount()) : null);
+                d.put("stated_text", rec.statedFound() ? rec.stated().text() : null);
+                d.put("demand_lines_total", TemplateFillService.formatIndianCurrency(rec.linesSum() != null ? rec.linesSum() : chosen));
+                d.put("breakdown", rec.breakdown());
+                d.put("printed", TemplateFillService.formatIndianCurrency(chosen));
+                d.put("message", rec.warning());
+                flags.add(FLAG_TOTAL_DEMAND_RECONCILIATION);
+                flagDetails.put(FLAG_TOTAL_DEMAND_RECONCILIATION, d);
+                log.warn("Notice {}: total demand reconciliation: {}", noticeId, rec.warning());
+            }
+        } else if (issueSum != null && (stated == null || DemandTotals.differ(DemandTotals.of(stated), issueSum))) {
+            chosen = issueSum;
+            source = "the sum of the issue amounts";
+        } else if (stated != null) {
+            return stated;
+        } else {
+            return null;
+        }
         if (stated == null) {
             notes.add("Total demand " + TemplateFillService.formatIndianCurrency(chosen) + " set by code from " + source + ".");
             return chosen.doubleValue();
@@ -1209,9 +1239,8 @@ public class V7DraftingPipelineService {
             flagDetails.put(FLAG_TOTAL_DEMAND_CORRECTED, d);
             notes.add("Total demand corrected by code: the matcher gave " + d.get("matcher") + "; " + source + " total "
                     + d.get("chosen") + ". Partner to confirm.");
-            return chosen.doubleValue();
         }
-        return stated;
+        return chosen.doubleValue();
     }
 
     /** The drafting input with the legal name, taxpayer GSTIN, state and financial year set by {@link #applyHeaderFacts}. */
