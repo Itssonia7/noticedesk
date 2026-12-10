@@ -55,6 +55,18 @@ public final class AnonymisationMap {
         byPlaceholderLower.putIfAbsent(placeholder.toLowerCase(Locale.ROOT), placeholder);
     }
 
+    /**
+     * Sets the real value a placeholder stands for (the client's full legal name from the firm's records replacing the
+     * shorter form the layout pass read, so the name is restored in full everywhere). No-op for an unknown placeholder.
+     */
+    void replaceValue(String placeholder, String value) {
+        Entry old = byPlaceholder.get(placeholder);
+        if (old == null || value == null) return;
+        Entry e = new Entry(old.kind(), placeholder, value);
+        entries.set(entries.indexOf(old), e);
+        byPlaceholder.put(placeholder, e);
+    }
+
     boolean hasPlaceholder(String placeholder) {
         return byPlaceholder.containsKey(placeholder);
     }

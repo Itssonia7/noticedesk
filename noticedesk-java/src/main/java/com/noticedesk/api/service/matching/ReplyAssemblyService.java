@@ -1385,6 +1385,9 @@ public class ReplyAssemblyService {
      * matcher's result and the notice record, "[[MISSING: notice_section]]" when neither has one. Never a default.
      */
     public static String noticeSection(MatchingResult mr, DraftingAgent.DraftingInput input) {
+        // a section the notice text states in its heading (NoticeHeaderReader) wins over the matcher's reading
+        Object strong = input != null && input.notice() != null ? input.notice().get("section_strong") : null;
+        if (Boolean.TRUE.equals(strong) && noticeRecordSection(input) != null) return formatNoticeSection(noticeRecordSection(input));
         return formatNoticeSection(resolveNoticeSection(mr, noticeRecordSection(input)));
     }
 

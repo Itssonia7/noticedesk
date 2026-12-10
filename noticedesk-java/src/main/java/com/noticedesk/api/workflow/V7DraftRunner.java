@@ -273,6 +273,8 @@ public class V7DraftRunner {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 """
                 SELECT n.notice_id, n.matter_id, n.document_type, n.issue_date, n.financial_year,
+                       n.notice_number, n.due_date, n.authority,
+                       COALESCE(n.raw_extracted_json->>'section', n.raw_extracted_json->>'notice_section') AS stored_section,
                        c.legal_name, c.trade_name, c.pan, c.email, c.phone,
                        r.identifier_value, r.registration_type,
                        ib.ocr_text AS inbox_text
@@ -298,9 +300,16 @@ public class V7DraftRunner {
             text = docs.isEmpty() ? null : docs.get(0);
         }
         Object instructions = job.get("partner_instructions");
+        // the upload parse's facts are a fallback only: the pipeline reads the header (section, stage, number, dates,
+        // period, FY, authority) from the whole notice text first (NoticeHeaderReader). Its total demand is not passed.
+        Map<String, Object> stored = new LinkedHashMap<>();
+        stored.put("notice_number", str(row.get("notice_number")));
+        stored.put("reply_due_date", str(row.get("due_date")));
+        stored.put("authority", str(row.get("authority")));
         return new V7DraftPipelineService.DraftRequest(tenantId, noticeId, draftId, text, knownIdentifiers(row),
-                str(row.get("document_type")), null, str(row.get("issue_date")), str(row.get("financial_year")),
-                (String) job.get("tone"), instructions != null && !instructions.toString().isBlank() ? instructions.toString() : null);
+                str(row.get("document_type")), str(row.get("stored_section")), str(row.get("issue_date")),
+                str(row.get("financial_year")), (String) job.get("tone"),
+                instructions != null && !instructions.toString().isBlank() ? instructions.toString() : null, stored);
     }
 
     /** The client's identifiers from the firm's records: anonymised wherever they appear, never sent to a model. */

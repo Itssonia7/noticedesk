@@ -1,11 +1,14 @@
 package com.noticedesk.api.service;
 
+import com.noticedesk.api.service.matching.NoticeHeaderReader;
+
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Header fields the live pipeline runner reads from a bench notice's OCR text. Understands both header
+ * Header fields the live pipeline runner reads from a bench notice's OCR text. Reference, date, financial year and
+ * section come from {@link NoticeHeaderReader}, the same reading the website's draft run uses. Understands both header
  * styles used by the test benches:
  * <ul>
  *   <li>the committed dummy testbench: {@code Reference No: SCN/MH/2023-24/606}, {@code Date: 18-09-2023},
@@ -27,31 +30,20 @@ final class BenchNoticeHeader {
         return new Header(reference(ocr), date(ocr), clientName(ocr), gstin(ocr), financialYear(ocr), section(ocr));
     }
 
-    private static final Pattern REFERENCE = Pattern.compile("(?i)Reference No\\.?\\s*:\\s*(\\S+)");
     /** "Date:" / "Dated:" at a line start or after a run of spaces (so "Due Date:" is not taken). */
-    private static final Pattern DATE = Pattern.compile(
-            "(?i)(?:^|\\n|\\s{2,}|\\t)\\s*Dated?\\s*:\\s*(\\d{2})[-./](\\d{2})[-./](\\d{4})");
     private static final Pattern CLIENT = Pattern.compile("To,\\s*\\n(M/s [^\\n]+)");
     private static final Pattern GSTIN = Pattern.compile("GSTIN:\\s*([0-9A-Z]{15})");
-    private static final Pattern FY_LABEL = Pattern.compile("(?i)Financial Year\\s*:\\s*(\\d{4}\\s*-\\s*\\d{2,4})");
-    private static final Pattern FY_SHORT = Pattern.compile("(?i)\\bF\\.?\\s?Y\\.?\\s*(\\d{4}\\s*-\\s*\\d{2,4})");
-    private static final Pattern SECTION_NOTICE = Pattern.compile(
-            "(?i)(?:show\\s+cause\\s+notice|notice)\\s+under\\s+Section\\s+(\\d+[A-Z]?)\\b");
-    private static final Pattern SECTION_ANY = Pattern.compile("(?i)\\bunder\\s+Section\\s+(\\d+[A-Z]?)\\b");
     /** Only brackets, underscores, dashes, dots or spaces: a form placeholder, not a value. */
     private static final Pattern PLACEHOLDER = Pattern.compile("^[\\[\\]_\\-.\\s]*$");
 
-    /** "Reference No:" or "Reference No.:" value; a placeholder gives {@code null}. */
+    /** "Reference No:" or "Reference No.:" value; a placeholder gives {@code null} (the shared {@link NoticeHeaderReader}). */
     static String reference(String ocr) {
-        return valueOrNull(find(REFERENCE, ocr, 1));
+        return NoticeHeaderReader.noticeNumber(ocr);
     }
 
     /** "Date:" or "Dated:" followed by dd-mm-yyyy or dd.mm.yyyy, normalised to dd-mm-yyyy. */
     static String date(String ocr) {
-        if (ocr == null) return null;
-        Matcher m = DATE.matcher(ocr);
-        if (!m.find()) return null;
-        return m.group(1) + "-" + m.group(2) + "-" + m.group(3);
+        return NoticeHeaderReader.issueDate(ocr);
     }
 
     /** The "M/s ..." line after "To,". */
@@ -66,15 +58,7 @@ final class BenchNoticeHeader {
 
     /** "Financial Year: 2022-23", else the first "FY 2019-20" / "F.Y. 2019-20"; normalised to "2019-20". */
     static String financialYear(String ocr) {
-        String raw = find(FY_LABEL, ocr, 1);
-        if (raw == null) raw = find(FY_SHORT, ocr, 1);
-        if (raw == null) return null;
-        String compact = raw.replaceAll("\\s+", "");
-        int dash = compact.indexOf('-');
-        String start = compact.substring(0, dash);
-        String end = compact.substring(dash + 1);
-        if (end.length() == 4) end = end.substring(2);
-        return start + "-" + end;
+        return NoticeHeaderReader.financialYear(ocr);
     }
 
     /**
@@ -82,9 +66,8 @@ final class BenchNoticeHeader {
      * always "Section N" with any sub-section in brackets stripped.
      */
     static String section(String ocr) {
-        String number = find(SECTION_NOTICE, ocr, 1);
-        if (number == null) number = find(SECTION_ANY, ocr, 1);
-        return number == null ? null : "Section " + number.toUpperCase(Locale.ROOT);
+        NoticeHeaderReader.Section s = NoticeHeaderReader.section(ocr);
+        return s != null ? s.value() : null;
     }
 
     /** True for blank text or a form placeholder such as "[____________]". */

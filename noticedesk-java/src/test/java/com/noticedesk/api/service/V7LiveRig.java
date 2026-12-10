@@ -297,9 +297,8 @@ final class V7LiveRig {
         noticeMap.put("notice_id", noticeId);
         noticeMap.put("tenant_id", TENANT);
         noticeMap.put("document_type", docType);
-        if (ref != null) noticeMap.put("notice_number", ref);
-        if (date != null) noticeMap.put("issue_date", date);
-        if (section != null) noticeMap.put("section", section);
+        // section, notice number, date, period, FY, authority and due date are read from the text inside the pipeline
+        // (NoticeHeaderReader, the same reading the website's draft run uses); the triage label is the stored fallback
 
         UUID noticeUuid = noticeUuid(noticeId);
         // issue_matches.notice_id references notices: create the synthetic notice row first. A notice whose

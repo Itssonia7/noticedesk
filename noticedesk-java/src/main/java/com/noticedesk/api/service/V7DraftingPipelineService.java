@@ -42,6 +42,7 @@ import com.noticedesk.api.service.matching.DraftTextCleanup;
 import com.noticedesk.api.service.matching.GstStateCodes;
 import com.noticedesk.api.service.matching.IssueFlags;
 import com.noticedesk.api.service.matching.NoticeHeaderFacts;
+import com.noticedesk.api.service.matching.NoticeHeaderReader;
 import com.noticedesk.api.service.matching.PrayerStripper;
 import com.noticedesk.api.service.matching.ReplyAssemblyService;
 import com.noticedesk.api.service.matching.ReplyAssemblyService.AiFragment;
@@ -368,19 +369,26 @@ public class V7DraftingPipelineService {
         }
         if (noticeId == null) noticeId = UUID.randomUUID();
 
-        Object rawSection = input != null && input.notice() != null ? input.notice().get("section") : null;
-        String noticeSectionRaw = rawSection != null && !rawSection.toString().isBlank() ? rawSection.toString().trim() : null;
-        Object triageType = input != null && input.notice() != null ? input.notice().get("document_type") : null;
+        String fullOcrText = input != null && input.noticeOcrExcerpt() != null ? input.noticeOcrExcerpt() : "";
+        Set<String> stageFlags = new LinkedHashSet<>();
+        List<String> headerNotes = new ArrayList<>();
+        Map<String, Map<String, Object>> headerFlagDetails = new LinkedHashMap<>();
+
+        // ---- Stage 0: the header facts read by code from the whole notice text (the one reading the website's draft run
+        // and the laptop runner share), the stored upload parse only as a fallback; the text wins on section and stage
+        NoticeHeaderReader.Resolved header = NoticeHeaderReader.resolve(fullOcrText, storedHeader(input));
+        input = withTextHeader(input, header);
+        recordHeader(header, noticeId, headerNotes, stageFlags, headerFlagDetails);
+
+        String noticeSectionRaw = header.section().value();
+        Object triageType = header.documentType();
         // stage from the notice's own provision (Section 171 / 74 / 74A / 73) before the triage label
-        String noticeType = StageDetector.detect(noticeSectionRaw, triageType != null ? triageType.toString() : null);
+        String noticeType = header.stage();
         if (triageType != null && !noticeType.equalsIgnoreCase(triageType.toString())) {
             log.info("Stage {} chosen from notice section '{}' (triage document_type was {})", noticeType, noticeSectionRaw, triageType);
         }
 
         NoticeCallBudget budget = callerBudget != null ? callerBudget : NoticeCallBudget.fromProperties(properties, apiUsageLogService);
-        Set<String> stageFlags = new LinkedHashSet<>();
-
-        String fullOcrText = input != null && input.noticeOcrExcerpt() != null ? input.noticeOcrExcerpt() : "";
         // the matching agent checks each attempt against the budget and records what it spends
         MatchingResult matchingResult = issueMatchingAgent.matchNoticeWithOcrText(fullOcrText, noticeType, tenantId, noticeId, budget);
         String matchingFailure = matchingFailure(matchingResult);
@@ -390,8 +398,10 @@ public class V7DraftingPipelineService {
             throw new MatchingFailedException(matchingFailure,
                     matchingResult != null && matchingResult.flags() != null && matchingResult.flags().contains(IssueMatchingAgent.FLAG_COST_CAP));
         }
-        List<String> notes = new ArrayList<>();
-        Map<String, Map<String, Object>> stageFlagDetails = new LinkedHashMap<>();
+        List<String> notes = new ArrayList<>(headerNotes);
+        Map<String, Map<String, Object>> stageFlagDetails = new LinkedHashMap<>(headerFlagDetails);
+        // the notice block: the facts the notice text states replace the matcher's (a model reading of the same text)
+        matchingResult = withTextHeader(matchingResult, header);
 
         // the shortlist the matcher saw: flag and partner note (an unmatched ground goes to the writer path as it is)
         recordShortlist(matchingResult, notes, stageFlags, stageFlagDetails);
@@ -634,7 +644,9 @@ public class V7DraftingPipelineService {
         // ---- Assembly + code checks
         // the provision the draft names: the matcher's reading before the notice record's; when it differs, the stage
         // template follows it (a Section 50 letter or Section 75 order triaged scn_73 takes no Section 73 template)
-        String draftSection = ReplyAssemblyService.resolveNoticeSection(matchingResult, noticeSectionRaw);
+        // a section the notice text states in its heading wins over the matcher's reading of the main issue
+        String draftSection = header.sectionStrong() ? noticeSectionRaw
+                : ReplyAssemblyService.resolveNoticeSection(matchingResult, noticeSectionRaw);
         String draftStage = noticeType;
         if (draftSection != null && !ReplyAssemblyService.sameProvision(draftSection, noticeSectionRaw)) {
             draftStage = StageDetector.detect(draftSection, triageType != null ? triageType.toString() : null);
@@ -944,6 +956,96 @@ public class V7DraftingPipelineService {
             flags.add(FLAG_SHORTLIST_AI_PARSE_FALLBACK);
             notes.add("The shortlist's AI title pass answer was not clean JSON; the card ids found in it were used.");
         }
+    }
+
+    /** Notice-map key: true when the section came from a heading of the notice text (it then wins over the matcher). */
+    public static final String NOTICE_SECTION_STRONG = "section_strong";
+    /** Notice-map key: where each header fact came from ({@link NoticeHeaderReader#SOURCE_TEXT} / upload parse). */
+    public static final String NOTICE_HEADER_SOURCES = "header_sources";
+
+    /** The stored upload parse as the caller passed it in the notice map (the website: the notices row). */
+    static NoticeHeaderReader.Stored storedHeader(DraftingInput input) {
+        Map<String, Object> n = input != null && input.notice() != null ? input.notice() : Map.of();
+        return new NoticeHeaderReader.Stored(str(n.get("document_type")), str(n.get("section")), str(n.get("notice_number")),
+                str(n.get("issue_date")), input != null && input.financialYear() != null ? input.financialYear() : str(n.get("financial_year")),
+                str(n.get("tax_period")), str(n.get("authority")), str(n.get("reply_due_date")));
+    }
+
+    private static String str(Object o) {
+        return o == null || o.toString().isBlank() ? null : o.toString().trim();
+    }
+
+    /** The drafting input with the resolved header in its notice map and the resolved financial year. */
+    static DraftingInput withTextHeader(DraftingInput i, NoticeHeaderReader.Resolved h) {
+        if (i == null) return null;
+        Map<String, Object> notice = new LinkedHashMap<>(i.notice() != null ? i.notice() : Map.of());
+        Map<String, Object> sources = new LinkedHashMap<>();
+        putFact(notice, sources, "section", h.section());
+        notice.put(NOTICE_SECTION_STRONG, h.sectionStrong());
+        if (h.documentType() != null) notice.put("document_type", h.documentType());
+        putFact(notice, sources, "notice_number", h.noticeNumber());
+        putFact(notice, sources, "issue_date", h.issueDate());
+        putFact(notice, sources, "tax_period", h.taxPeriod());
+        putFact(notice, sources, "financial_year", h.financialYear());
+        putFact(notice, sources, "authority", h.authority());
+        putFact(notice, sources, "reply_due_date", h.replyDueDate());
+        notice.put("stage", h.stage());
+        notice.put(NOTICE_HEADER_SOURCES, sources);
+        String fy = h.financialYear().value() != null ? h.financialYear().value() : i.financialYear();
+        return new DraftingInput(i.matterId(), i.tone(), i.partnerInstructions(), i.clientLegalName(), i.clientPan(),
+                i.clientEntityType(), i.registrationType(), i.registrationIdentifier(), i.registrationStateName(), i.law(), fy,
+                i.assessmentYear(), notice, i.rawExtractedJson(), i.noticeOcrExcerpt(), i.priorMatters(), i.siblingNotices(),
+                i.documents(), i.crossRegistrationContext(), i.supportingDocuments(), i.pendingRequirements(), i.ragContext(),
+                i.confidenceAssessment());
+    }
+
+    private static void putFact(Map<String, Object> notice, Map<String, Object> sources, String key, NoticeHeaderReader.Fact f) {
+        if (f.value() == null) return;
+        notice.put(key, f.value());
+        sources.put(key, f.source());
+    }
+
+    /**
+     * The matcher's notice block with the facts the notice text states (notice number, issue date, reply due date,
+     * financial year, tax period, authority) put over it; a fact the text does not give keeps the matcher's value, else
+     * the stored upload parse's. Same instance when nothing changed.
+     */
+    static MatchingResult withTextHeader(MatchingResult mr, NoticeHeaderReader.Resolved h) {
+        if (mr == null) return null;
+        MatchedNoticeInfo n = mr.notice() != null ? mr.notice() : new MatchedNoticeInfo(null, null, null, null, null, null, null, null);
+        MatchedNoticeInfo out = new MatchedNoticeInfo(
+                pick(h.noticeNumber(), n.noticeNumber()), n.din(), pick(h.issueDate(), n.issueDate()),
+                pick(h.replyDueDate(), n.replyDueDate()), pick(h.financialYear(), n.financialYear()),
+                pick(h.taxPeriod(), n.taxPeriod()), n.totalDemandAmount(), pick(h.authority(), n.authority()), n.gstin());
+        return out.equals(mr.notice()) ? mr : mr.withNotice(out);
+    }
+
+    /** The text's fact, else the matcher's value, else the stored parse's. */
+    private static String pick(NoticeHeaderReader.Fact f, String matcher) {
+        if (f.fromText()) return f.value();
+        if (matcher != null && !matcher.isBlank()) return matcher;
+        return f.value();
+    }
+
+    /** Partner note lines for the header and, when the text and the upload reading disagree, the warn flag. */
+    static void recordHeader(NoticeHeaderReader.Resolved h, UUID noticeId, List<String> notes, Set<String> flags,
+                             Map<String, Map<String, Object>> flagDetails) {
+        notes.add("Notice header read by code from the notice text (upload reading only where the text gives nothing): "
+                + "section " + factLine(h.section()) + ", stage " + h.stage() + ", notice no. " + factLine(h.noticeNumber())
+                + ", dated " + factLine(h.issueDate()) + ", tax period " + factLine(h.taxPeriod()) + ", financial year "
+                + factLine(h.financialYear()) + ", authority " + factLine(h.authority()) + ", reply due "
+                + factLine(h.replyDueDate()) + ".");
+        if (!h.disagreements().isEmpty()) {
+            log.warn("Notice {}: the upload reading and the notice text disagree: {}", noticeId, h.disagreements());
+            flags.add(NoticeHeaderReader.FLAG_DISAGREES);
+            flagDetails.put(NoticeHeaderReader.FLAG_DISAGREES, h.details());
+            for (String d : h.disagreements()) notes.add("Header: " + HtmlSanitizer.sanitize(d));
+        }
+    }
+
+    private static String factLine(NoticeHeaderReader.Fact f) {
+        if (f.value() == null) return "not found";
+        return HtmlSanitizer.sanitize(f.value()) + (f.fromText() ? "" : " (upload reading)");
     }
 
     /** The matching result and drafting input after {@link #applyHeaderFacts} (same instances when nothing changed). */

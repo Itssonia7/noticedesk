@@ -1,0 +1,56 @@
+FORM GST DRC-01
+[See rule 142(1)(a)]
+Summary of Show Cause Notice
+
+Reference No.: SCN/74/SYN/2024-25/0117                                   Dated: 18.11.2024
+DIN: 20241118SYN0000117
+
+To,
+M/s Sahyadri Cement Depot Private Limited
+GSTIN: 27AAACA1234A1Z5
+Plot 14, Synthetic Industrial Area, Pune
+
+Tax Period: April 2019 to March 2020
+Financial Year: 2019-20
+Act: CGST Act, 2017 and MGST Act, 2017
+Section under which the notice is issued: Section 74(1)
+
+Details of demand:
+Tax          Rs. 44,94,680/-
+Interest     as applicable under Section 50
+Penalty      Rs. 44,94,680/-
+Total        Rs. 89,89,360/-
+
+OFFICE OF THE DEPUTY COMMISSIONER OF STATE TAX, SYNTHETIC WARD-3, PUNE
+
+SHOW CAUSE NOTICE UNDER SECTION 74 OF THE CENTRAL GOODS AND SERVICES TAX ACT, 2017
+
+1. M/s Sahyadri Cement Depot Private Limited (hereinafter "the noticee"), holding GSTIN 27AAACA1234A1Z5, is engaged in the trading of cement and building material.
+
+2. On scrutiny of the returns for the period April 2019 to March 2020 it was observed that the noticee availed input tax credit of Rs. 28,64,200/- on invoices issued by suppliers whose registration was cancelled from a retrospective date.
+
+3. Input tax credit of Rs. 3,96,480/- was availed on invoices not reflected in GSTR-2A of the noticee.
+
+4. Input tax credit of Rs. 1,20,000/- was availed on motor vehicles blocked under Section 17(5) of the Act.
+
+5. Output tax of Rs. 9,03,000/- was short paid on outward supplies reported in GSTR-1 but not in GSTR-3B.
+
+6. Input tax credit of Rs. 2,11,000/- was not reversed under Rule 42 on exempt supplies.
+
+7. The above suppressions were made with intent to evade tax, and the noticee is therefore liable under Section 74(1).
+
+8. Now, therefore, the noticee is hereby required to show cause as to why:
+(i) input tax credit of Rs. 28,64,200/- should not be demanded and recovered under Section 74(1);
+(ii) input tax credit of Rs. 3,96,480/- should not be demanded and recovered under Section 74(1);
+(iii) input tax credit of Rs. 1,20,000/- should not be demanded and recovered under Section 74(1);
+(iv) tax of Rs. 9,03,000/- short paid should not be demanded and recovered under Section 74(1);
+(v) input tax credit of Rs. 2,11,000/- should not be reversed and recovered under Section 74(1);
+(vi) interest as applicable should not be recovered under Section 50;
+(vii) penalty of Rs. 44,94,680/- equal to the tax should not be imposed under Section 74(1).
+
+9. The total amount demanded in this notice is Rs. 89,89,360/- (tax Rs. 44,94,680/- and penalty Rs. 44,94,680/-), besides interest as applicable.
+
+10. The noticee is required to submit the reply within 30 days from the date of service of this notice.
+
+Deputy Commissioner of State Tax
+Synthetic Ward-3, Pune

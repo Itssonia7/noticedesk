@@ -103,7 +103,23 @@ public class V7DraftPipelineService {
      */
     public record DraftRequest(UUID tenantId, UUID noticeId, UUID draftId, String noticeText, KnownIdentifiers known,
                                String documentType, String noticeSection, String issueDate, String financialYear,
-                               String tone, String partnerInstructions) {
+                               String tone, String partnerInstructions, Map<String, Object> storedNotice) {
+        public DraftRequest {
+            storedNotice = storedNotice != null ? storedNotice : Map.of();
+        }
+
+        /**
+         * A request without further stored facts. {@code storedNotice} holds the rest of the stored upload parse (notice
+         * number, reply due date, authority, ...) under the notice-map keys: a fallback only, the pipeline reads the
+         * header from the notice text first.
+         */
+        public DraftRequest(UUID tenantId, UUID noticeId, UUID draftId, String noticeText, KnownIdentifiers known,
+                            String documentType, String noticeSection, String issueDate, String financialYear, String tone,
+                            String partnerInstructions) {
+            this(tenantId, noticeId, draftId, noticeText, known, documentType, noticeSection, issueDate, financialYear, tone,
+                    partnerInstructions, Map.of());
+        }
+
         /** A request without partner instructions. */
         public DraftRequest(UUID tenantId, UUID noticeId, UUID draftId, String noticeText, KnownIdentifiers known,
                             String documentType, String noticeSection, String issueDate, String financialYear, String tone) {
@@ -216,6 +232,7 @@ public class V7DraftPipelineService {
         Map<String, Object> notice = new LinkedHashMap<>();
         notice.put("notice_id", r.noticeId() != null ? r.noticeId().toString() : null);
         notice.put("tenant_id", r.tenantId());
+        r.storedNotice().forEach((k, v) -> { if (v != null && !v.toString().isBlank()) notice.put(k, v); });
         if (r.documentType() != null) notice.put("document_type", r.documentType());
         if (r.issueDate() != null) notice.put("issue_date", r.issueDate());
         if (r.noticeSection() != null) notice.put("section", r.noticeSection());

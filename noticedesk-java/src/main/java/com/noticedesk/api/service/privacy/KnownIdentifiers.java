@@ -52,7 +52,43 @@ public final class KnownIdentifiers {
             String placeholder = placeholderFor(k, map);
             out = p.matcher(out).replaceAll(Matcher.quoteReplacement(placeholder));
         }
+        out = foldLegalNameSuffix(out, map);
         return new NoticeAnonymiser.Result(out, map, NoticeAnonymiser.residualRisks(out));
+    }
+
+    /**
+     * The layout pass reads "M/s Sahyadri Cement Depot Private Limited" as the name "Sahyadri Cement Depot" and leaves
+     * "Private Limited" outside the placeholder, so the client's known legal name no longer matches and the draft
+     * restored the name without its legal suffix ("M/s Sahyadri Cement Depot" in the prayer). For each known taxpayer
+     * name with a company suffix whose stem is a taxpayer entry of the mapping: the suffix after that placeholder is
+     * folded into it, and the placeholder now stands for the full legal name (in the notice's spelling when the notice
+     * shows the suffix, else as the firm's records hold it).
+     */
+    private String foldLegalNameSuffix(String text, AnonymisationMap map) {
+        String out = text;
+        for (Known k : values) {
+            if (!AnonymisationMap.KIND_TAXPAYER_NAME.equals(k.kind())) continue;
+            String v = k.value().strip().replaceAll("\\s+", " ");
+            String lower = v.toLowerCase(Locale.ROOT);
+            for (Map.Entry<String, String> s : SUFFIXES.entrySet()) {
+                if (!lower.endsWith(" " + s.getKey())) continue;
+                String stem = normalise(v.substring(0, v.length() - s.getKey().length()));
+                for (AnonymisationMap.Entry e : map.entries()) {
+                    if (!AnonymisationMap.KIND_TAXPAYER_NAME.equals(e.kind()) || !normalise(e.value()).equals(stem)) continue;
+                    Pattern p = Pattern.compile("(?i)(?<![A-Za-z0-9])" + Pattern.quote(e.placeholder()) + "[\\s,]+"
+                            + s.getValue() + "(?![A-Za-z0-9])");
+                    Matcher found = p.matcher(out);
+                    // the notice's own spelling when it shows the suffix ("ZETA ALLOYS PRIVATE LIMITED"), else the records'
+                    String full = found.find()
+                            ? e.value() + " " + found.group().substring(e.placeholder().length()).replaceAll("^[\\s,]+", "")
+                            : k.value();
+                    out = p.matcher(out).replaceAll(Matcher.quoteReplacement(e.placeholder()));
+                    map.replaceValue(e.placeholder(), full);
+                }
+                break;
+            }
+        }
+        return out;
     }
 
     /** The placeholder already standing for this value in the mapping, else a new one of the value's kind. */
