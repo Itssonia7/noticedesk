@@ -147,6 +147,10 @@ public final class DraftFindings {
             case "FLAG_STAGE_TEMPLATE_MISSING" -> out.add(f(name, name, severity,
                     "No prayer / filing checklist template exists for this notice's stage; Sections 12 and 15 hold a placeholder.",
                     12, d));
+            case "FLAG_ISSUE_MATCHES_NOT_SAVED" -> out.add(f(name, name, severity,
+                    "The issue-by-issue match record of this draft (" + d.getOrDefault("issues", "?") + " issue(s): cards chosen,"
+                            + " why, facts to confirm) could not be saved, so the website cannot show it. The draft itself is"
+                            + " complete. Reason: " + d.getOrDefault("reason", "not recorded") + ".", 13, d));
             default -> out.add(f(name, name, severity, readable(base) + " did not pass" + summary(d) + ".", null, d));
         }
         if (out.isEmpty()) {

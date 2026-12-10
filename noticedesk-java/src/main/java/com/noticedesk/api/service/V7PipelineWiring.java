@@ -71,6 +71,13 @@ public final class V7PipelineWiring {
         // correction (and the code defect card lookup) and the learned library silently never run
         pipeline.setCatalogueService(p.catalogue());
         if (p.learnedLibrary() != null) pipeline.setLearnedLibrary(p.learnedLibrary());
+        // required for the same reason: issue_matches is row-level secured, and without a transaction the tenant set by
+        // set_config(..., true) ends with its own statement, so every insert was refused (Postgres 42501, which Spring
+        // reports as "bad SQL grammar")
+        if (plain != null && plain.getDataSource() != null) {
+            pipeline.setTransactionTemplate(new org.springframework.transaction.support.TransactionTemplate(
+                    new org.springframework.jdbc.datasource.DataSourceTransactionManager(plain.getDataSource())));
+        }
         return pipeline;
     }
 }

@@ -84,6 +84,20 @@ class ControllerSqlMatchesMigrationsTest {
     }
 
     @Test
+    void theIssueMatchesInsertNamesOnlyMigratedColumns() {
+        // the columns the draft run writes per issue (V37 adds the detail columns)
+        for (String c : List.of("tenant_id", "notice_id", "draft_id", "issue_no", "kind", "status", "card_ids",
+                "alternate_card_ids", "notice_paras", "facts", "why", "not_this_if", "facts_to_confirm", "flags", "writer")) {
+            assertTrue(schema.hasColumn("issue_matches", c), "issue_matches." + c);
+        }
+        assertEquals(List.of(), schema.check(com.noticedesk.api.service.IssueMatchStore.INSERT_SQL));
+        assertEquals(List.of(), schema.check(com.noticedesk.api.service.IssueMatchStore.SELECT_FOR_DRAFT_SQL));
+        // a column no migration creates fails here, in the ordinary run, without a database
+        assertTrue(schema.check(com.noticedesk.api.service.IssueMatchStore.INSERT_SQL.replace("writer", "written_by"))
+                .contains("unknown column issue_matches.written_by (INSERT)"));
+    }
+
+    @Test
     void checkerAcceptsCorrectStatements() {
         assertEquals(List.of(), schema.check("""
                 SELECT d.draft_id, d.internal_partner_note, u.name AS generated_by_name
@@ -100,7 +114,9 @@ class ControllerSqlMatchesMigrationsTest {
             // every other controller the website calls (notices.issue / notices.assigned_to, missing before V33, and
             // a matters INSERT without the NOT NULL law made POST /v1/notices answer 500 on Postgres)
             "NoticeController.java", "RoutingController.java", "RegistrationController.java", "ClientController.java",
-            "SearchController.java", "SessionController.java", "TriageController.java"})
+            "SearchController.java", "SessionController.java", "TriageController.java",
+            // the issue_matches insert and the GET /v1/drafts/{id}/issues read (V23 + V37)
+            "../service/IssueMatchStore.java", "../service/V7DraftingPipelineService.java"})
     void controllerSqlNamesOnlyMigratedColumns(String file) throws Exception {
         String source = Files.readString(CONTROLLERS.resolve(file));
         List<String> statements = MigrationSchema.sqlInJavaSource(source);

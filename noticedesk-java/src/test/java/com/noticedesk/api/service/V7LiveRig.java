@@ -340,6 +340,11 @@ final class V7LiveRig {
             return new NoticeOutcome("ABORTED", spent, true, e.getMessage(), null, null);
         }
         if (extraChecks != null && !extraChecks.isEmpty()) result = withExtraChecks(result, extraChecks);
+        // one issue_matches row per issue, as the website's draft run stores them (restored values when anonymised)
+        List<IssueMatchRecord> matchRows = new ArrayList<>();
+        for (IssueMatchRecord m : result.issueMatches()) matchRows.add(restorer != null ? m.mapText(restorer) : m);
+        String notSaved = IssueMatchStore.saveInSavepoint(jdbc, om, TENANT, noticeUuid, null, matchRows);
+        if (notSaved != null) System.out.println("WARNING: issue matches not saved: " + notSaved);
 
         // Model cost per notice from every billed call (failed attempts and retries included)
         double matchingInr = ledger.totalInrSince(callCheckpoint, "matching").doubleValue();

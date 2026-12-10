@@ -183,6 +183,12 @@ public class DraftingWorkflow {
             v7DraftingPipelineService.persistAiIssueSections(job.tenantId(), job.noticeId(), draftId, pipelineResult.aiIssueSections());
         }
 
+        // 8d. v7: one issue_matches row per issue (in a savepoint: a failure is logged and never stops the draft)
+        if (pipelineResult.issueMatches() != null && !pipelineResult.issueMatches().isEmpty() && job.noticeId() != null) {
+            com.noticedesk.api.service.IssueMatchStore.saveInSavepoint(jdbc, objectMapper, job.tenantId(), job.noticeId(),
+                    draftId, pipelineResult.issueMatches());
+        }
+
         // 9. INSERT one row per verified citation (including stripped)
         for (VerifiedCitation vc : citations) {
             Map<String, Object> cp = new HashMap<>();

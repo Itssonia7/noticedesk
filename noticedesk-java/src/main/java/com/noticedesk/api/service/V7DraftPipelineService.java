@@ -317,7 +317,7 @@ public class V7DraftPipelineService {
                 d.providerName(), d.inputTokens(), d.outputTokens());
         return new DraftingPipelineResult(labelled, r.citations(), r.citationSummary(), r.ragHitCount(), r.diskCacheHitCount(),
                 r.opusCallCount(), r.totalInputTokens(), r.totalOutputTokens(), r.stopReason(), r.paragraphSourceMap(),
-                r.checkResults(), r.aiIssueSections(), r.checkContext());
+                r.checkResults(), r.aiIssueSections(), r.checkContext(), r.issueMatches());
     }
 
     private static DraftRunFailedException failed(String reason, NoticeCallBudget budget, PreparedNotice n, Throwable cause) {
@@ -353,7 +353,7 @@ public class V7DraftPipelineService {
         checks.addAll(extra);
         return new DraftingPipelineResult(r.draft(), r.citations(), r.citationSummary(), r.ragHitCount(), r.diskCacheHitCount(),
                 r.opusCallCount(), r.totalInputTokens(), r.totalOutputTokens(), r.stopReason(), r.paragraphSourceMap(), checks,
-                r.aiIssueSections(), r.checkContext());
+                r.aiIssueSections(), r.checkContext(), r.issueMatches());
     }
 
     // ------------------------------------------------------------------ restore
@@ -395,7 +395,13 @@ public class V7DraftPipelineService {
         }
         return new DraftingPipelineResult(draft, citations, r.citationSummary(), r.ragHitCount(), r.diskCacheHitCount(),
                 r.opusCallCount(), r.totalInputTokens(), r.totalOutputTokens(), r.stopReason(), r.paragraphSourceMap(), checks, ai,
-                restoreContext(r.checkContext(), restorer));
+                restoreContext(r.checkContext(), restorer), restoreMatches(r.issueMatches(), restorer));
+    }
+
+    private static List<IssueMatchRecord> restoreMatches(List<IssueMatchRecord> l, Function<String, String> f) {
+        List<IssueMatchRecord> out = new ArrayList<>();
+        for (IssueMatchRecord m : l != null ? l : List.<IssueMatchRecord>of()) out.add(m.mapText(f));
+        return out;
     }
 
     @SuppressWarnings("unchecked")

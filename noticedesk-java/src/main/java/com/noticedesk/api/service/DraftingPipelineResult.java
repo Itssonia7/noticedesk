@@ -22,8 +22,36 @@ public record DraftingPipelineResult(
         List<SourceMapEntry> paragraphSourceMap,
         List<DraftCheckResult> checkResults,
         List<AiIssueSectionRecord> aiIssueSections,
-        Map<String, Object> checkContext
+        Map<String, Object> checkContext,
+        List<IssueMatchRecord> issueMatches
 ) {
+    public DraftingPipelineResult {
+        if (issueMatches == null) issueMatches = List.of();
+    }
+
+    /**
+     * Without the per-issue match records ({@code issueMatches}: one row per issue for issue_matches, see
+     * {@link IssueMatchRecord}; empty when the producer has none).
+     */
+    public DraftingPipelineResult(
+            GeneratedDraft draft,
+            List<VerifiedCitation> citations,
+            Map<String, Object> citationSummary,
+            int ragHitCount,
+            int diskCacheHitCount,
+            int opusCallCount,
+            int totalInputTokens,
+            int totalOutputTokens,
+            String stopReason,
+            List<SourceMapEntry> paragraphSourceMap,
+            List<DraftCheckResult> checkResults,
+            List<AiIssueSectionRecord> aiIssueSections,
+            Map<String, Object> checkContext
+    ) {
+        this(draft, citations, citationSummary, ragHitCount, diskCacheHitCount, opusCallCount, totalInputTokens,
+                totalOutputTokens, stopReason, paragraphSourceMap, checkResults, aiIssueSections, checkContext, List.of());
+    }
+
     /**
      * Without a check context. {@code checkContext} is what the deterministic checks need to run again on edited text
      * (notice provision, stage template, the matched issues and notice block, as JSON-shaped maps); empty when unknown.

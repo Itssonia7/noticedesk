@@ -433,7 +433,7 @@ public class V7DraftingPipelineService {
             issues = withVariables;
             matchingResult = matchingResult.withIssues(issues);
         }
-        persistIssueMatches(tenantId, noticeId, issues);
+        // issue_matches rows are stored with the draft (V7DraftRunner), restored and with the writer of each issue
 
         // ---- Stage 2: code template fill
         List<FilledTemplateResult> filledTemplates = new ArrayList<>();
@@ -451,9 +451,11 @@ public class V7DraftingPipelineService {
         }
 
         List<IssueAiOutput> aiOutputs = new ArrayList<>();
+        Map<Integer, String> writers = new LinkedHashMap<>();
         for (int i = 0; i < issues.size(); i++) {
             MatchedIssue issue = issues.get(i);
             FilledTemplateResult ft = filledTemplates.get(i);
+            writers.put(issue.issueNo(), writerOf(issue, ft));
             // a full match filled from a template (any version chosen by period overlap) never reaches a writer
             if (!ReplyAssemblyService.needsAiWriter(issue, ft)) continue;
             Object codeDefectNote = issue.facts() != null ? issue.facts().get(CodeDefectMerger.FACT_PARTNER_NOTE) : null;
@@ -462,6 +464,7 @@ public class V7DraftingPipelineService {
                 notes.add("Issue #" + issue.issueNo() + ": defect found by code check has no catalogue card for this regime;"
                         + " AI writer not called, partner to draft.");
                 aiOutputs.add(IssueAiOutput.codeDefectPlaceholder(issue, codeDefectNote.toString()));
+                writers.put(issue.issueNo(), IssueMatchRecord.WRITER_PARTNER);
                 continue;
             }
             if (newIssueDraftingAgent != null && lacksSubstantiveGround(issue)) {
@@ -472,6 +475,7 @@ public class V7DraftingPipelineService {
                         + " or provision in the ground); the partner reviews the document.");
                 stageFlags.add(FLAG_NEW_ISSUE_WRITER_SKIPPED);
                 aiOutputs.add(IssueAiOutput.noSubstantiveGround(issue));
+                writers.put(issue.issueNo(), IssueMatchRecord.WRITER_PARTNER);
                 continue;
             }
             IssueAiOutput out = runIssueWriter(issue, ft, matchingResult, fullOcrText, noticeType, noticeId, highStakes, notes,
@@ -723,8 +727,27 @@ public class V7DraftingPipelineService {
                 assemblyResult.paragraphSourceMap(),
                 checkResults,
                 aiRecords,
-                checkContext(draftSection, draftStage, matchingResult, templateVerified)
+                checkContext(draftSection, draftStage, matchingResult, templateVerified),
+                issueMatchRecords(issues, writers)
         );
+    }
+
+    /** Which writer produces the issue's section, as far as known before the writers run. */
+    String writerOf(MatchedIssue issue, FilledTemplateResult ft) {
+        if (!ReplyAssemblyService.needsAiWriter(issue, ft)) {
+            return ft != null && ft.periodMissing() ? IssueMatchRecord.WRITER_PARTNER : IssueMatchRecord.WRITER_TEMPLATE;
+        }
+        return "partial".equalsIgnoreCase(issue.status()) && partialDraftingAgent != null
+                ? IssueMatchRecord.WRITER_AI_PARTIAL : IssueMatchRecord.WRITER_AI_NEW_ISSUE;
+    }
+
+    /** One issue_matches record per issue (anonymised; the draft run restores them before storing). */
+    static List<IssueMatchRecord> issueMatchRecords(List<MatchedIssue> issues, Map<Integer, String> writers) {
+        List<IssueMatchRecord> out = new ArrayList<>();
+        for (MatchedIssue i : issues != null ? issues : List.<MatchedIssue>of()) {
+            out.add(IssueMatchRecord.of(i, writers.get(i.issueNo())));
+        }
+        return out;
     }
 
     /** Check context keys (see {@link DraftingPipelineResult#checkContext}). */
@@ -1645,50 +1668,32 @@ public class V7DraftingPipelineService {
     }
 
     /**
-     * Stores the matcher's result per issue. issue_matches is row-level secured, and the pipeline runs outside any
-     * transaction, so the rows are written in one short transaction with {@code app.current_tenant} set inside it
-     * (without it every insert was refused by the policy). The draft id of the run in progress is stored too. A failure
-     * is logged and never stops the draft.
+     * Stores the matcher's result per issue ({@link IssueMatchStore}) in one short transaction with
+     * {@code app.current_tenant} set inside it (issue_matches is row-level secured). The draft id of the run in progress
+     * is stored too. Returns null when stored, else the reason; a failure never stops the draft. The website's draft run
+     * stores the restored records with the draft instead ({@code V7DraftRunner}); this method is for callers without one.
      */
-    void persistIssueMatches(UUID tenantId, UUID noticeId, List<MatchedIssue> issues) {
-        if (jdbc == null || tenantId == null || noticeId == null || issues == null || issues.isEmpty()) return;
+    String persistIssueMatches(UUID tenantId, UUID noticeId, List<MatchedIssue> issues) {
+        if (jdbc == null || tenantId == null || noticeId == null || issues == null || issues.isEmpty()) return null;
         DraftRunContext run = DraftRunContext.current();
         UUID draftId = run != null ? run.draftId() : null;
-        Runnable work = () -> {
+        List<IssueMatchRecord> records = issueMatchRecords(issues, Map.of());
+        java.util.function.Supplier<String> work = () -> {
             jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)",
                     Map.of("tid", tenantId.toString()), String.class);
-            for (MatchedIssue issue : issues) {
-                String sql = """
-                        INSERT INTO issue_matches (
-                            tenant_id, notice_id, draft_id, issue_no, status, card_ids, facts, why, flags
-                        ) VALUES (
-                            CAST(:tid AS UUID), CAST(:nid AS UUID), CAST(:did AS UUID), :issueNo, :status,
-                            CAST(:cardIds AS JSONB), CAST(:facts AS JSONB), :why, CAST(:flags AS JSONB)
-                        )
-                        """;
-                Map<String, Object> params = new HashMap<>();
-                params.put("tid", tenantId.toString());
-                params.put("nid", noticeId.toString());
-                params.put("did", draftId != null ? draftId.toString() : null);
-                params.put("issueNo", issue.issueNo());
-                params.put("status", issue.status());
-                try {
-                    params.put("cardIds", objectMapper.writeValueAsString(issue.cardIds()));
-                    params.put("facts", objectMapper.writeValueAsString(issue.facts()));
-                    params.put("flags", objectMapper.writeValueAsString(issue.flags()));
-                } catch (Exception e) {
-                    throw new IllegalStateException("could not serialise issue match #" + issue.issueNo(), e);
-                }
-                params.put("why", issue.why() != null ? issue.why() : "");
-                jdbc.update(sql, params);
-            }
+            return IssueMatchStore.saveInSavepoint(jdbc, objectMapper, tenantId, noticeId, draftId, records);
         };
         try {
-            if (tx != null) tx.executeWithoutResult(status -> work.run());
-            else work.run();
+            return tx != null ? tx.execute(status -> work.get()) : work.get();
         } catch (Exception e) {
             log.error("Failed to persist issue_matches for notice {} (the draft continues): {}", noticeId, e.getMessage());
+            return e.getMessage();
         }
+    }
+
+    /** The transaction template the issue_matches writes use (null in narrow unit tests). */
+    public org.springframework.transaction.support.TransactionTemplate transactionTemplate() {
+        return tx;
     }
 
     /**

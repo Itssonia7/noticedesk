@@ -378,6 +378,58 @@ public class DraftController {
         return out;
     }
 
+    // ---- GET /v1/drafts/{id}/issues ----
+
+    /**
+     * The draft's issues as the run matched and wrote them (issue_matches, one row per issue, restored real values):
+     * issue number, kind, notice paragraphs, match status, chosen and alternate card ids, why, the "not this if" checks,
+     * the facts to confirm with the client, flags, facts and the writer of the section. 404 for a draft of another
+     * firm (row-level security and the tenant filter both apply).
+     */
+    @GetMapping("/drafts/{id}/issues")
+    @Transactional
+    public Map<String, Object> getIssues(@PathVariable UUID id) {
+        String tenantId = TenantContextHolder.getTenantId();
+        jdbc.queryForObject("SELECT set_config('app.current_tenant', :tid, true)", Map.of("tid", tenantId), String.class);
+        var rows = jdbc.queryForList("SELECT notice_id FROM drafts WHERE draft_id = :did AND tenant_id = CAST(:tid AS uuid)",
+                Map.of("did", id, "tid", tenantId));
+        if (rows.isEmpty()) throw new NotFoundException("draft not found");
+        List<Map<String, Object>> issues = new java.util.ArrayList<>();
+        for (Map<String, Object> r : com.noticedesk.api.service.IssueMatchStore.forDraft(jdbc, UUID.fromString(tenantId), id)) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("issue_no", r.get("issue_no"));
+            m.put("kind", r.get("kind"));
+            m.put("status", r.get("status"));
+            m.put("notice_paras", jsonValue(r.get("notice_paras")));
+            m.put("card_ids", jsonValue(r.get("card_ids")));
+            m.put("alternate_card_ids", jsonValue(r.get("alternate_card_ids")));
+            m.put("why", r.get("why"));
+            m.put("not_this_if", jsonValue(r.get("not_this_if")));
+            m.put("facts_to_confirm", jsonValue(r.get("facts_to_confirm")));
+            m.put("flags", jsonValue(r.get("flags")));
+            m.put("facts", jsonValue(r.get("facts")));
+            m.put("writer", r.get("writer"));
+            issues.add(m);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("draft_id", id.toString());
+        out.put("notice_id", rows.get(0).get("notice_id") != null ? rows.get(0).get("notice_id").toString() : null);
+        out.put("issues", issues);
+        return out;
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper ISSUE_JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /** A JSONB column read as text, parsed; the raw text when it is not JSON. */
+    static Object jsonValue(Object text) {
+        if (text == null) return null;
+        try {
+            return ISSUE_JSON.readValue(text.toString(), Object.class);
+        } catch (Exception e) {
+            return text.toString();
+        }
+    }
+
     // ---- POST /v1/drafts/{id}/findings/{findingId}/override ----
 
     /**
