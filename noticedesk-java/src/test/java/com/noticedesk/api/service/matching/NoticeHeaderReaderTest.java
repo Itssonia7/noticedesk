@@ -39,6 +39,7 @@ class NoticeHeaderReaderTest {
             "Reference No.: SCN/74/SYN/2024-25/0117   Dated: 18.11.2024 | SCN/74/SYN/2024-25/0117 | 18-11-2024",
             "Ref. No. GST/ADJ/12/2023 \\nDate: 5-6-2023                   | GST/ADJ/12/2023         | 05-06-2023",
             "SCN No: 0042/2024 \\nDate of issue: 01/02/2024               | 0042/2024               | 01-02-2024",
+            "DIN: [___]\\nC.No. IV/16/118/2024-25 Adjn.\\nDate: 29-11-2024 | IV/16/118/2024-25 Adjn.  | 29-11-2024",
     })
     void numberAndDate(String text, String number, String date) {
         String t = text.replace("\\n", "\n");
@@ -92,5 +93,21 @@ class NoticeHeaderReaderTest {
         assertNull(none.section().value());
         assertTrue(none.disagreements().isEmpty(), "no text reading, nothing to disagree with");
         assertEquals("drc-01", none.stage());
+    }
+
+    @Test
+    void theLiveRunsSyntheticNoticeReadsAsSection74() {
+        // the synthetic notice of the website live runs (DRC-01 summary, no stated section in the upload parse)
+        String t = com.noticedesk.api.testsupport.SyntheticS74Notice.text();
+        NoticeHeaderReader.Resolved r = NoticeHeaderReader.resolve(t, new NoticeHeaderReader.Stored("DRC-01", null, null,
+                "2024-11-29", "2019-20", null, null, null));
+        assertEquals("Section 74", r.section().value());
+        assertTrue(r.sectionStrong());
+        assertEquals("scn_74", r.stage());
+        assertEquals("IV/16/118/2024-25 Adjn.", r.noticeNumber().value());
+        assertEquals("29-11-2024", r.issueDate().value());
+        assertEquals("Joint Commissioner of Central Tax", r.authority().value());
+        assertEquals("2019-20", r.financialYear().value());
+        assertEquals(1, r.disagreements().size());
     }
 }

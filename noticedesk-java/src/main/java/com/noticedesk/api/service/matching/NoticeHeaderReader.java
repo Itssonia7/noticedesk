@@ -78,8 +78,13 @@ public final class NoticeHeaderReader {
             "(?i)\\b(?:show\\s+cause\\s+notice|notice|order|intimation|letter)\\s+(?:issued\\s+)?under\\s+Section\\s+(\\d+[A-Z]?)\\b");
     private static final Pattern SECTION_ANY = Pattern.compile("(?i)\\bunder\\s+Section\\s+(\\d+[A-Z]?)\\b");
 
+    /**
+     * "Reference No.: X", "Ref. No. X", "SCN No: X", "Notice No. X", "O.C. No. X", "C.No. X": the value runs to two spaces,
+     * a "Date(d)" label or the end of the line ("C.No. IV/16/118/2024-25 Adjn." keeps its suffix).
+     */
     private static final Pattern REFERENCE = Pattern.compile(
-            "(?i)\\b(?:Reference|Ref\\.?|SCN|Notice|O\\.?\\s?C\\.?)\\s+No\\.?\\s*[:.\\-]?\\s*([A-Z0-9][^\\s,;]*|\\[[^\\]]*\\])");
+            "(?im)\\b(?:Reference|Ref\\.?|SCN|Notice|O\\.?\\s?C\\.?|C\\.)\\s*No\\.?\\s*[:.\\-]?[ \\t]*"
+                    + "([A-Z0-9][^\\n]*?|\\[[^\\]\\n]*\\])(?=[ \\t]{2,}|[ \\t]+Dated?\\b|[ \\t]*[,;]|[ \\t]*$)");
     /** "Date:" or "Dated:" at a line start or after a run of spaces (so "Due Date:" is not taken). */
     private static final Pattern DATE = Pattern.compile(
             "(?i)(?:^|\\n|\\s{2,}|\\t)\\s*(?:Dated?|Date\\s+of\\s+issue)\\s*:\\s*(\\d{1,2})[-./](\\d{1,2})[-./](\\d{4})");
@@ -135,7 +140,7 @@ public final class NoticeHeaderReader {
         while (m.find()) {
             String v = m.group(1).trim();
             if (isPlaceholder(v) || v.startsWith("[")) return null;
-            if (v.matches(".*\\d.*")) return v.replaceAll("[.]$", "");
+            if (v.matches(".*\\d.*") && v.length() <= 60) return v.replaceAll("(?<!Adjn)[.]$", "");
         }
         return null;
     }
