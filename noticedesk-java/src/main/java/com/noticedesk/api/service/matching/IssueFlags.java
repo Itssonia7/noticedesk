@@ -21,7 +21,9 @@ public final class IssueFlags {
             "defect_confirmed_by_code", "info",
             "defect_disputed_by_code", "warn",
             // the matcher chose a card it was not shown in that call: treated as no match (warning per issue)
-            com.noticedesk.api.agent.IssueMatchingAgent.FLAG_CARD_NOT_SHOWN, "warn");
+            com.noticedesk.api.agent.IssueMatchingAgent.FLAG_CARD_NOT_SHOWN, "warn",
+            // the card's ready draft is outside its validity (period / section / stage) and was not used (warning per issue)
+            com.noticedesk.api.service.V7DraftingPipelineService.FLAG_READY_DRAFT_NOT_VALID, "warn");
 
     private static final Set<String> SEVERITIES = Set.of("block", "warn", "info");
 

@@ -30,7 +30,9 @@ public final class FindingSeverity {
      *       FLAG_STAGE_TEMPLATE_MISSING (no prayer / checklist template for the stage);</li>
      *   <li>a template used at a version that does not match the period: FLAG_TEMPLATE_WINDOW_MISMATCH (no version
      *       covers the period, the nearest was used) and FLAG_PERIOD_NOT_NORMALISED (the period could not be read, the
-     *       latest version was used);</li>
+     *       latest version was used). Since phase A3 no template is used outside its validity (the issue takes the
+     *       no-ready-draft path with a READY_DRAFT_NOT_VALID warning), so new drafts never raise these two; they stay
+     *       blocking for the findings stored on drafts made before, which an edit carries forward;</li>
      *   <li>a reply missing one of its 15 sections: CHECK_ALL_SECTIONS_PRESENT;</li>
      *   <li>pipeline flags that mean part of the reply was not written: FLAG_AI_DRAFT_FAILED, FLAG_AI_BUDGET_EXHAUSTED,
      *       FLAG_SHORTLIST_AI_FAILED.</li>

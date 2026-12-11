@@ -89,7 +89,9 @@ class ControllerSqlMatchesMigrationsTest {
         for (String c : List.of("tenant_id", "notice_id", "draft_id", "issue_no", "kind", "status", "card_ids",
                 "alternate_card_ids", "notice_paras", "facts", "why", "not_this_if", "facts_to_confirm", "flags", "writer",
                 // V39 (phase A3): the card the matcher chose but was not shown
-                "rejected_card_id")) {
+                "rejected_card_id",
+                // V40: the proposed entry whose ready draft was refused, and why the issue has its status
+                "proposed_card_id", "status_reason")) {
             assertTrue(schema.hasColumn("issue_matches", c), "issue_matches." + c);
         }
         assertEquals(List.of(), schema.check(com.noticedesk.api.service.IssueMatchStore.INSERT_SQL));

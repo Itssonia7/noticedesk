@@ -171,71 +171,61 @@ class TemplateFillServiceTest {
     }
 
     @Test
-    void legalDateWindowOverlappingThePeriod_isChosen() {
-        // a COVID-limitation card whose window is a legal regime (2020-03-01 to 2022-02-28), not a tax period
+    void legalDateWindowOnlyOverlappingThePeriod_isNotUsed() {
+        // a COVID-limitation card whose window is a legal regime (2020-03-01 to 2022-02-28). Phase A3: a window that only
+        // overlaps the period (July 2019 to March 2020) does not cover every month of it, so the ready draft is not used
         fillerService.registerInMemoryTemplate(windowed("NDK-COVID", 1, LocalDate.of(2020, 3, 1), LocalDate.of(2022, 2, 28)));
 
         TemplateFillService.TemplateSelection sel = fillerService.selectTemplate("NDK-COVID", "July 2019 to March 2020");
-        assertNotNull(sel.template());
-        assertEquals(1, sel.template().version());
-        assertTrue(sel.flags().isEmpty(), "an overlapping window is a normal match: " + sel.flags());
-        // the period starts before the window: the existing boundary warning still applies
-        assertTrue(sel.crossesVersionBoundary());
+        assertNull(sel.template());
+        assertTrue(sel.reason().contains("valid from 01-03-2020 to 28-02-2022; the notice period 01-07-2019 to 31-03-2020 is not"
+                + " wholly inside it"), sel.reason());
 
         FilledTemplateResult r = fillerService.fillTemplateForIssue(fullIssue("NDK-COVID", "July 2019 to March 2020"), null, null);
-        assertTrue(r.hasTemplate());
-        assertTrue(r.flags().contains(TemplateFillService.PERIOD_CROSSES_TEMPLATE_VERSION_FLAG));
-        assertFalse(r.flags().contains(TemplateFillService.FLAG_TEMPLATE_WINDOW_MISMATCH));
+        assertFalse(r.hasTemplate());
+        assertFalse(r.flags().contains(TemplateFillService.PERIOD_CROSSES_TEMPLATE_VERSION_FLAG));
+        // a period wholly inside the window uses it
+        assertEquals(1, fillerService.selectTemplate("NDK-COVID", "April 2020 to March 2021").template().version());
     }
 
     @Test
-    void noOverlappingVersion_usesTheNearestWindowWithAWarnFlagAndDetails() {
+    void noVersionCoversThePeriod_noTemplate_neverTheNearestWindowWithAWarning() {
         fillerService.registerInMemoryTemplate(windowed("NDK-NEAR", 1, LocalDate.of(2017, 7, 1), LocalDate.of(2018, 3, 31)));
         fillerService.registerInMemoryTemplate(windowed("NDK-NEAR", 2, LocalDate.of(2021, 1, 1), LocalDate.of(2022, 2, 28)));
 
-        // FY 2019-20 (2019-04-01..2020-03-31): 366 days after v1 ends, 276 days before v2 starts -> v2
+        // FY 2019-20: before phase A3 v2 (the nearest window) was used with warn:template_window_mismatch
         TemplateFillService.TemplateSelection sel = fillerService.selectTemplate("NDK-NEAR", "FY 2019-20");
-        assertNotNull(sel.template(), "never 'no template version in force' when the card has versions");
-        assertEquals(2, sel.template().version());
-        assertFalse(sel.crossesVersionBoundary());
-        assertEquals(List.of(TemplateFillService.FLAG_TEMPLATE_WINDOW_MISMATCH), sel.flags());
-        Map<String, Object> d = sel.flagDetails().get(TemplateFillService.FLAG_TEMPLATE_WINDOW_MISMATCH);
-        assertEquals("NDK-NEAR", d.get("card_id"));
-        assertEquals("2019-04-01", d.get("period_start"));
-        assertEquals("2020-03-31", d.get("period_end"));
-        assertEquals("2021-01-01", d.get("template_effective_from"));
-        assertEquals("2022-02-28", d.get("template_effective_to"));
-        assertEquals(2, d.get("template_version"));
-        assertEquals(276L, d.get("gap_days"));
+        assertNull(sel.template());
+        assertTrue(sel.flags().isEmpty());
+        assertTrue(sel.reason().contains("version 1 from 01-07-2017 to 31-03-2018, version 2 from 01-01-2021 to 28-02-2022"), sel.reason());
 
         FilledTemplateResult r = fillerService.fillTemplateForIssue(fullIssue("NDK-NEAR", "FY 2019-20"), null, null);
-        assertEquals("TPL-NDK-NEAR-v2", r.templateId());
-        assertTrue(r.hasTemplate());
-        assertTrue(r.flags().contains(TemplateFillService.FLAG_TEMPLATE_WINDOW_MISMATCH));
-        assertFalse(r.flags().contains("no_template_available"));
-        assertEquals("NDK-NEAR", r.flagDetails().get(TemplateFillService.FLAG_TEMPLATE_WINDOW_MISMATCH).get("card_id"));
+        assertEquals("NONE", r.templateId());
+        assertFalse(r.hasTemplate());
+        assertTrue(r.flags().contains("no_template_available"));
+        assertFalse(r.flags().contains(TemplateFillService.FLAG_TEMPLATE_WINDOW_MISMATCH));
 
-        // the earlier window is nearer for FY 2018-19 (1 day after v1 ends)
-        assertEquals(1, fillerService.selectTemplate("NDK-NEAR", "FY 2018-19").template().version());
+        // a period inside a version still gets it
+        assertEquals(1, fillerService.selectTemplate("NDK-NEAR", "FY 2017-18").template().version());
     }
 
     @Test
-    void unparseablePeriod_usesTheLatestVersionWithAWarnFlag() {
+    void unparseablePeriod_noTemplateWhenTheVersionsHaveDates_theOnlyVersionWithoutDatesIsUsed() {
         fillerService.registerInMemoryTemplate(windowed("NDK-LATE", 1, LocalDate.of(2017, 7, 1), LocalDate.of(2020, 12, 31)));
         fillerService.registerInMemoryTemplate(windowed("NDK-LATE", 3, LocalDate.of(2021, 1, 1), null));
         fillerService.registerInMemoryTemplate(windowed("NDK-LATE", 2, LocalDate.of(2021, 1, 1), null));
 
+        // phase A3: before, the latest version (v3) was used with warn:period_not_normalised
         TemplateFillService.TemplateSelection sel = fillerService.selectTemplate("NDK-LATE", "the audit period");
-        assertEquals(3, sel.template().version());
-        assertNull(sel.period());
-        assertEquals(List.of(TemplateFillService.FLAG_PERIOD_NOT_NORMALISED), sel.flags());
-        assertEquals("the audit period", sel.flagDetails().get(TemplateFillService.FLAG_PERIOD_NOT_NORMALISED).get("period"));
-
+        assertNull(sel.template());
+        assertTrue(sel.flags().isEmpty());
         FilledTemplateResult r = fillerService.fillTemplateForIssue(fullIssue("NDK-LATE", "the audit period"), null, null);
-        assertEquals(3, r.templateVersion());
-        assertTrue(r.hasTemplate(), "the issue still gets the template");
-        assertTrue(r.flags().contains(TemplateFillService.FLAG_PERIOD_NOT_NORMALISED));
-        assertFalse(r.flags().contains("no_template_available"));
+        assertFalse(r.hasTemplate());
+        assertFalse(r.flags().contains(TemplateFillService.FLAG_PERIOD_NOT_NORMALISED));
+
+        // no dates recorded on the template: nothing to check the period against, so it is used (validity not recorded)
+        fillerService.registerInMemoryTemplate(windowed("NDK-NODATE", 1, null, null));
+        assertEquals(1, fillerService.selectTemplate("NDK-NODATE", "the audit period").template().version());
     }
 
     @Test

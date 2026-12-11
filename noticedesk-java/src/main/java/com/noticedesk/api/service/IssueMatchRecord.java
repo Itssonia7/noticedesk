@@ -57,6 +57,21 @@ public record IssueMatchRecord(int issueNo, String kind, List<String> noticePara
         return com.noticedesk.api.agent.IssueMatchingAgent.rejectedCardId(flags);
     }
 
+    /** The card whose ready draft was refused for validity (it stays recorded as the proposed entry), or null. */
+    public String proposedCardId() {
+        String[] r = com.noticedesk.api.service.V7DraftingPipelineService.readyDraftRefusal(flags);
+        return r != null ? r[0] : null;
+    }
+
+    /** Why the issue has its status, in plain English, when a guardrail set it; null otherwise. */
+    public String statusReason() {
+        String[] r = com.noticedesk.api.service.V7DraftingPipelineService.readyDraftRefusal(flags);
+        if (r != null) return "ready draft not valid for this notice: " + r[1];
+        String rejected = rejectedCardId();
+        if (rejected != null) return "the system proposed entry " + rejected + ", which it was not shown; treated as no match";
+        return null;
+    }
+
     /** Every text of the record, for the placeholder check before storing. */
     public List<String> texts() {
         List<String> out = new ArrayList<>();

@@ -50,6 +50,7 @@ import com.noticedesk.api.service.matching.IssueFlags;
 import com.noticedesk.api.service.matching.NoticeHeaderFacts;
 import com.noticedesk.api.service.matching.NoticeHeaderReader;
 import com.noticedesk.api.service.matching.PrayerStripper;
+import com.noticedesk.api.service.matching.ReadyDraftValidity;
 import com.noticedesk.api.service.matching.ReplyAssemblyService;
 import com.noticedesk.api.service.matching.ReplyAssemblyService.AiFragment;
 import com.noticedesk.api.service.matching.ReplyAssemblyService.AiIssueContent;
@@ -57,7 +58,6 @@ import com.noticedesk.api.service.matching.ReplyAssemblyService.AssembledReplyRe
 import com.noticedesk.api.service.matching.ReplyAssemblyService.AssembledSection;
 import com.noticedesk.api.service.matching.ReplyAssemblyService.HighStakesContent;
 import com.noticedesk.api.service.matching.CardShortlister;
-import com.noticedesk.api.service.matching.StageDetector;
 import com.noticedesk.api.service.learned.LearnedEntry;
 import com.noticedesk.api.service.learned.LearnedLibrary;
 import com.noticedesk.api.service.matching.StageResolver;
@@ -451,6 +451,15 @@ public class V7DraftingPipelineService {
             matchingResult = matchingResult.withIssues(issues);
         }
 
+        // ---- Stage 1a+: ready-draft validity (period / section / stage) by code, before any template is read; a ready
+        // draft outside its validity is not used: the issue becomes 'none' and takes the no-ready-draft path
+        ValidityGate validity = applyValidityGate(issues, noticeSectionRaw, noticeType,
+                StageResolver.resolve(triageType != null ? triageType.toString() : null, fullOcrText), fullOcrText, noticeId, notes);
+        if (validity.issues() != issues) {
+            issues = validity.issues();
+            matchingResult = matchingResult.withIssues(issues);
+        }
+
         // ---- Stage 1b: card-specific template variables the matcher does not extract (one call per notice)
         List<MatchedIssue> withVariables = extractTemplateVariables(issues, matchingResult, input, fullOcrText, noticeId, budget,
                 notes, stageFlags);
@@ -645,7 +654,9 @@ public class V7DraftingPipelineService {
                     o.summaryLine() != null ? HtmlSanitizer.sanitize(stripCitations(o.summaryLine(), removedNames)) : null));
             if (o.placeholder()) continue;
             Map<String, Object> outputJson = aiOutputJson(o, cleaned, verified);
-            if (learnedLibrary != null && LearnedLibrary.qualifies(o.issue(), o.writer(), false)) {
+            // an issue whose card's ready draft was refused for validity has a card: it is not a new ground to learn
+            if (learnedLibrary != null && LearnedLibrary.qualifies(o.issue(), o.writer(), false)
+                    && readyDraftRefusal(o.issue().flags()) == null) {
                 outputJson = recordLearned(o, outputJson, input, triageType != null ? triageType.toString() : null, noticeType,
                         fullOcrText, noticeId, matchingResult, notes);
             }
@@ -671,11 +682,12 @@ public class V7DraftingPipelineService {
         // a section the notice text states in its heading wins over the matcher's reading of the main issue
         String draftSection = header.sectionStrong() ? noticeSectionRaw
                 : ReplyAssemblyService.resolveNoticeSection(matchingResult, noticeSectionRaw);
+        // phase A3: the stage template (prayer / filing checklist) follows the header's resolved stage (NoticeHeaderReader);
+        // a stage with no template keeps the blocking FLAG_STAGE_TEMPLATE_MISSING finding of the assembly
         String draftStage = noticeType;
         if (draftSection != null && !ReplyAssemblyService.sameProvision(draftSection, noticeSectionRaw)) {
-            draftStage = StageDetector.detect(draftSection, triageType != null ? triageType.toString() : null);
-            log.info("Draft section {} read by the matcher (notice record '{}'): stage template {} -> {}",
-                    draftSection, noticeSectionRaw, noticeType, draftStage);
+            log.info("Draft section {} read by the matcher (notice header '{}'): the stage template stays the header's {}",
+                    draftSection, noticeSectionRaw, noticeType);
         }
         AssembledReplyResult assemblyResult = replyAssemblyService.assembleReply(
                 matchingResult, filledTemplates, input, draftStage, aiContent, hsContent, notes);
@@ -729,6 +741,9 @@ public class V7DraftingPipelineService {
         // independent checks added after Section 13 was rendered (the partner sees them as draft findings): the demand
         // lines read from the notice text by code, and the template / official references (stored results, no search)
         checkResults.add(draftCheckService.demandCoverageCheck(assemblyResult.sections(), fullOcrText));
+        // the ready drafts used whose validity (period / section / stage) is not recorded: one grouped warning
+        DraftCheckResult validityRecorded = validityRecordedCheck(validity.notRecorded());
+        if (!validityRecorded.passed()) checkResults.add(validityRecorded);
         if (citationReport.hasTemplateCaseLaw()) {
             checkResults.add(citationReport.templateCheck());
         }
@@ -1364,6 +1379,108 @@ public class V7DraftingPipelineService {
                     sc.mismatches().stream().map(m -> m.cardId() + ": " + m.inputStage() + " vs " + m.cardStage()).toList()));
         }
         return sc.issues();
+    }
+
+    /** Issue flag ("ready_draft_not_valid: NDK-xxx: period: ..."): the card's ready draft is outside its validity for this notice. */
+    public static final String FLAG_READY_DRAFT_NOT_VALID = "ready_draft_not_valid";
+    /** Check name of the grouped warning listing the ready drafts used whose validity is not recorded. */
+    public static final String CHECK_READY_DRAFT_VALIDITY_RECORDED = "CHECK_READY_DRAFT_VALIDITY_RECORDED";
+
+    /** One ready draft used with a validity part not recorded (for the grouped warning). */
+    public record ValidityNotRecorded(int issueNo, String cardId, String templateId, int templateVersion, List<String> parts) {}
+
+    /** Result of {@link #applyValidityGate}: the issues (same instance when unchanged), refusals and missing-data entries. */
+    public record ValidityGate(List<MatchedIssue> issues, Map<Integer, String> refused, List<ValidityNotRecorded> notRecorded) {}
+
+    /**
+     * Guardrail 3 (phase A3). For every full / partial issue whose card has a ready draft (a template), the three parts
+     * of validity are tested by code ({@link ReadyDraftValidity}): period (every month of the issue's period inside one
+     * template version and the card's period window), section (Section 73 / 74 / 74A of a show cause notice, where the
+     * card's stages restrict it) and stage (the header's resolved stage against the card's stages). A ready draft that
+     * fails any part is NOT used: the issue becomes {@code none} with no card, keeps the card as the proposed entry in
+     * the flag {@code ready_draft_not_valid: <card>: <reason>} (which also reaches the new-issue writer as part of the
+     * issue it is given), and gets a partner note line; the flag becomes a warning finding. A part with no recorded data
+     * passes and is listed for the grouped warning {@link #CHECK_READY_DRAFT_VALIDITY_RECORDED}.
+     */
+    ValidityGate applyValidityGate(List<MatchedIssue> issues, String noticeSection, String headerStage, ResponseStage responseStage,
+                                   String text, UUID noticeId, List<String> notes) {
+        if (issues == null || issues.isEmpty()) return new ValidityGate(issues, Map.of(), List.of());
+        Map<String, IssueCard> cards = catalogueService != null ? catalogueService.cardsById() : Map.of();
+        ReadyDraftValidity.NoticeContext notice = ReadyDraftValidity.NoticeContext.of(noticeSection, headerStage, responseStage, text);
+        List<MatchedIssue> out = new ArrayList<>(issues.size());
+        Map<Integer, String> refused = new LinkedHashMap<>();
+        List<ValidityNotRecorded> missing = new ArrayList<>();
+        boolean changed = false;
+        for (MatchedIssue issue : issues) {
+            String cardId = issue.primaryCardId();
+            Object period = issue.facts() != null ? issue.facts().get("period") : null;
+            boolean matched = "full".equalsIgnoreCase(issue.status()) || "partial".equalsIgnoreCase(issue.status());
+            // no period: the fill stops at [[MISSING: period]] before any template (unchanged)
+            if (!matched || cardId == null || period == null || period.toString().isBlank()) {
+                out.add(issue);
+                continue;
+            }
+            List<ReplyTemplate> versions = templateFillService.templateVersions(cardId);
+            if (versions.isEmpty()) {
+                out.add(issue);   // no ready draft at all: the existing no-template path
+                continue;
+            }
+            ReadyDraftValidity.Verdict v = ReadyDraftValidity.check(cards.get(cardId), versions, period.toString(), notice);
+            if (v.valid()) {
+                List<String> parts = new ArrayList<>(v.notRecorded());
+                // without catalogue access (narrow tests) the card's stages are unknown, not unrecorded
+                if (catalogueService == null) parts.removeAll(List.of(ReadyDraftValidity.PART_SECTION, ReadyDraftValidity.PART_STAGE));
+                if (!parts.isEmpty()) {
+                    missing.add(new ValidityNotRecorded(issue.issueNo(), cardId, v.template().templateId(), v.template().version(), parts));
+                }
+                out.add(issue);
+                continue;
+            }
+            String reason = v.reason();
+            log.info("Notice {} issue #{}: ready draft of {} not used ({})", noticeId, issue.issueNo(), cardId, reason);
+            notes.add("Issue #" + issue.issueNo() + ": ready draft not valid for this notice (entry " + HtmlSanitizer.sanitize(cardId)
+                    + "): " + HtmlSanitizer.sanitize(reason) + ". The ready draft was not used; the issue is treated as having no"
+                    + " ready draft and written by the new-issue path.");
+            List<String> flags = new ArrayList<>(issue.flags() != null ? issue.flags() : List.of());
+            flags.add(FLAG_READY_DRAFT_NOT_VALID + ": " + cardId + ": " + reason);
+            out.add(new MatchedIssue(issue.issueNo(), "none", issue.kind(), List.of(), issue.alternateCardIds(), issue.why(),
+                    issue.notThisIfChecked(), issue.facts(), issue.noticeParas(), List.copyOf(flags), issue.clientFactsToConfirm(),
+                    issue.parentIssueNo()));
+            refused.put(issue.issueNo(), cardId);
+            changed = true;
+        }
+        return new ValidityGate(changed ? out : issues, refused, missing);
+    }
+
+    /** The card a {@link #FLAG_READY_DRAFT_NOT_VALID} flag names and its reason ([card, reason]), or null. */
+    public static String[] readyDraftRefusal(List<String> flags) {
+        for (String f : flags != null ? flags : List.<String>of()) {
+            if (f == null || !f.startsWith(FLAG_READY_DRAFT_NOT_VALID + ":")) continue;
+            String rest = f.substring(FLAG_READY_DRAFT_NOT_VALID.length() + 1).trim();
+            int colon = rest.indexOf(':');
+            return colon > 0 ? new String[]{rest.substring(0, colon).trim(), rest.substring(colon + 1).trim()} : new String[]{rest, ""};
+        }
+        return null;
+    }
+
+    /**
+     * The grouped warning (one per draft, never blocking): the ready drafts used in this reply whose validity is not
+     * recorded for a part (period / section / stage), so the library owner can fill it in. Passes when there is none.
+     */
+    static DraftCheckResult validityRecordedCheck(List<ValidityNotRecorded> entries) {
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (ValidityNotRecorded e : entries != null ? entries : List.<ValidityNotRecorded>of()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("issue_no", e.issueNo());
+            m.put("card_id", e.cardId());
+            m.put("template_id", e.templateId());
+            m.put("template_version", e.templateVersion());
+            m.put("not_recorded", e.parts());
+            list.add(m);
+        }
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("entries", list);
+        return new DraftCheckResult(CHECK_READY_DRAFT_VALIDITY_RECORDED, "warn", list.isEmpty(), d);
     }
 
     /** Result of {@link #correctResponseStage}: the issues (same instance when unchanged), the swaps and the mismatches left. */

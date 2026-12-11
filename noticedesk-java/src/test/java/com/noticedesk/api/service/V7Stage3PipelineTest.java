@@ -525,7 +525,7 @@ class V7Stage3PipelineTest {
     }
 
     @Test
-    void fullMatchFilledFromATemplate_neverReachesAWriter_evenForFy2017_18OrAMismatchedWindow() {
+    void fullMatchFilledFromATemplate_neverReachesAWriter_forFy2017_18_butAMismatchedWindowIsRefused() {
         fill.registerInMemoryTemplate(new ReplyTemplate("TPL-C", 1, "CARD-C",
                 LocalDate.of(2021, 1, 1), LocalDate.of(2022, 2, 28), "active",
                 List.of(new TemplateBlock("BLK-C-04", 4, "<p>Template ground C.</p>", List.of(), null)),
@@ -533,29 +533,35 @@ class V7Stage3PipelineTest {
         when(matchingAgent.matchNoticeWithOcrText(anyString(), anyString(), any(), any(), any())).thenReturn(issues(
                 // FY 2017-18 starts before every card's 2017-07-01 effective_from: the version is still chosen
                 new MatchedIssue(1, "full", List.of("CARD-A"), "w", List.of(), Map.of("period", "FY 2017-18", "amount", 100000.0), List.of("2"), List.of()),
-                // no version of CARD-C overlaps FY 2019-20: the nearest version is used with a warn flag
+                // no version of CARD-C covers FY 2019-20. Before phase A3 the nearest version was used with a warn flag;
+                // now the ready draft is not used and the issue takes the no-ready-draft path (the new-issue writer)
                 new MatchedIssue(2, "full", List.of("CARD-C"), "w", List.of(), Map.of("period", "FY 2019-20", "amount", 50000.0), List.of("3"), List.of())));
 
         DraftingPipelineResult r = pipeline.runPipeline(input("Section 73"));
 
-        verifyNoInteractions(partialAgent, newIssueAgent);
+        verifyNoInteractions(partialAgent);
+        // the new-issue writer was asked for issue 2 only, with the refusal on the issue it was given
+        var calls = org.mockito.Mockito.mockingDetails(newIssueAgent).getInvocations();
+        assertFalse(calls.isEmpty());
+        for (var c : calls) {
+            MatchedIssue sent = (MatchedIssue) c.getArguments()[0];
+            assertEquals(2, sent.issueNo());
+            assertEquals("none", sent.status());
+            assertTrue(sent.cardIds().isEmpty());
+            assertTrue(sent.flags().stream().anyMatch(f -> f.startsWith("ready_draft_not_valid: CARD-C: period: the ready draft is valid"
+                    + " from 01-01-2021 to 28-02-2022; the notice period 01-04-2019 to 31-03-2020 is not wholly inside it")), sent.flags().toString());
+        }
         String s04 = section(r, 4);
         assertTrue(s04.contains("Template ground for Test Client Pvt Ltd on Rs 1,00,000."), s04);
-        assertTrue(s04.contains("Template ground C."), s04);
-        assertFalse(allHtml(r).contains("PENDING_AI"));
+        assertFalse(s04.contains("Template ground C."), "no text of the refused ready draft: " + s04);
         String s13 = section(r, 13);
         assertTrue(s13.contains("Issue #1: Match Status=full, Cards=[CARD-A], Template=TPL-A (v1), Written by=template (code)"), s13);
-        assertTrue(s13.contains("Issue #2: Match Status=full, Cards=[CARD-C], Template=TPL-C (v1), Written by=template (code)"), s13);
-        assertFalse(s13.contains("No template available"), s13);
-        assertTrue(s13.contains("Note=No template version of card CARD-C covers the period 2019-04-01 to 2020-03-31; nearest version v1 (2021-01-01 to 2022-02-28) used"), s13);
-        DraftCheckResult mismatch = check(r, "FLAG_TEMPLATE_WINDOW_MISMATCH");
-        assertEquals("warn", mismatch.severity());
-        assertEquals("CARD-C", mismatch.details().get("card_id"));
-        assertEquals("2019-04-01", mismatch.details().get("period_start"));
-        assertEquals("2020-03-31", mismatch.details().get("period_end"));
-        assertEquals("2021-01-01", mismatch.details().get("template_effective_from"));
-        assertEquals("2022-02-28", mismatch.details().get("template_effective_to"));
+        assertTrue(s13.contains("Issue #2: Match Status=none, Cards=[]"), s13);
+        assertTrue(s13.contains("Issue #2: ready draft not valid for this notice (entry CARD-C): period:"), s13);
+        assertTrue(r.checkResults().stream().noneMatch(c -> c.checkName().equals("FLAG_TEMPLATE_WINDOW_MISMATCH")));
         assertTrue(r.checkResults().stream().noneMatch(c -> c.checkName().equals("FLAG_PERIOD_CROSSES_TEMPLATE_VERSION")));
+        DraftCheckResult refused = check(r, "READY_DRAFT_NOT_VALID#2");
+        assertEquals("warn", refused.severity());
         assertTrue(check(r, "CHECK_EVERY_ISSUE_ANSWERED").passed());
     }
 

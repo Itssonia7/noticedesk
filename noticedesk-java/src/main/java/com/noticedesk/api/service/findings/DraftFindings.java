@@ -170,6 +170,26 @@ public final class DraftFindings {
                     "Issue " + name.substring(name.indexOf('#') + 1) + ": the system proposed entry "
                             + flagDetail(d.get("flag")) + ", which it was not shown; treated as no match. The issue was"
                             + " written without a ready draft: check the entry and the reply.", 4, d));
+            case "READY_DRAFT_NOT_VALID" -> {
+                String detail = flagDetail(d.get("flag"));
+                int colon = detail.indexOf(':');
+                String card = colon > 0 ? detail.substring(0, colon).trim() : detail;
+                String why = colon > 0 ? detail.substring(colon + 1).trim() : "reason not recorded";
+                out.add(f(name, name, severity, "Issue " + name.substring(name.indexOf('#') + 1) + ": the ready draft of library entry "
+                        + card + " was not used because it is not valid for this notice (" + why + "). The issue was written"
+                        + " without a ready draft: check the reply for this issue.", 4, d));
+            }
+            case "CHECK_READY_DRAFT_VALIDITY_RECORDED" -> {
+                List<String> items = new ArrayList<>();
+                for (Object o : list(d.get("entries"))) {
+                    Map<String, Object> e = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                    items.add("issue #" + e.get("issue_no") + ": entry " + e.get("card_id") + " (ready draft " + e.get("template_id")
+                            + " version " + e.get("template_version") + "): " + join(e.get("not_recorded")));
+                }
+                out.add(f(name, name, severity, items.size() + " ready draft(s) used in this reply have no recorded validity for some"
+                        + " part (period, section or stage), so the system could not check them: " + String.join("; ", items)
+                        + ". The library owner should record these in the library.", 4, d));
+            }
             case "FLAG_STAGE_TEMPLATE_MISSING" -> out.add(f(name, name, severity,
                     "No prayer / filing checklist template exists for this notice's stage; Sections 12 and 15 hold a placeholder.",
                     12, d));

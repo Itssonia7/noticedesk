@@ -77,14 +77,15 @@ class PeriodNormalizerTest {
         return s;
     }
 
-    // v1 2017-07-01..2020-12-31, v2 2021-01-01..open: the version in force on the period's END is preferred
+    // v1 2017-07-01..2020-12-31, v2 2021-01-01..open. Phase A3: a version is used only when it covers EVERY month of the
+    // period; a period that needs both versions (FY 2020-21) gets none (0 below) instead of "the version in force on its end"
     @ParameterizedTest(name = "{0} -> v{1}")
     @CsvSource(delimiter = '|', value = {
-            "April 2020 to March 2021 | 2",
-            "Apr-2020 to Mar-2021     | 2",
-            "FY 2020-21               | 2",
-            "F.Y. 2020-2021           | 2",
-            "01.04.2020 to 31.03.2021 | 2",
+            "April 2020 to March 2021 | 0",
+            "Apr-2020 to Mar-2021     | 0",
+            "FY 2020-21               | 0",
+            "F.Y. 2020-2021           | 0",
+            "01.04.2020 to 31.03.2021 | 0",
             "April 2020 to December 2020 | 1",
             "July 2019                | 1",
             "07/2019                  | 1",
@@ -92,35 +93,39 @@ class PeriodNormalizerTest {
             "FY 2021-22               | 2",
             "January 2021             | 2",
     })
-    void selectsTheOverlappingVersionInForceOnThePeriodEnd(String period, int version) {
-        assertEquals(version, serviceWithTwoVersions().selectTemplateForCardAndPeriod("CARD-X", period).version());
+    void selectsTheVersionThatCoversTheWholePeriod_noneWhenItSpansVersions(String period, int version) {
+        var t = serviceWithTwoVersions().selectTemplateForCardAndPeriod("CARD-X", period);
+        if (version == 0) assertNull(t, period + " spans both versions: no ready draft");
+        else assertEquals(version, t.version());
     }
 
     @Test
-    void periodCrossingAVersionBoundaryUsesTheEndVersionAndFlagsWarn() {
+    void periodCrossingAVersionBoundary_getsNoTemplate_insteadOfTheEndVersionWithAWarning() {
+        // phase A3: before, v2 was used with warn:period_crosses_template_version; a ready draft must cover the whole period
         TemplateFillService s = serviceWithTwoVersions();
         TemplateFillService.TemplateSelection sel = s.selectTemplate("CARD-X", "April 2020 to March 2021");
-        assertEquals(2, sel.template().version());
-        assertTrue(sel.crossesVersionBoundary());
-        assertTrue(sel.flags().isEmpty(), "an overlapping version needs no mismatch flag");
+        assertNull(sel.template());
+        assertFalse(sel.crossesVersionBoundary());
+        assertTrue(sel.reason().contains("spans more than one version of the ready draft"), sel.reason());
         assertFalse(s.selectTemplate("CARD-X", "July 2019").crossesVersionBoundary());
 
         MatchedIssue issue = new MatchedIssue(1, "full", List.of("CARD-X"), "w", List.of(),
                 Map.of("period", "April 2020 to March 2021"), List.of(), List.of());
         TemplateFillService.FilledTemplateResult r = s.fillTemplateForIssue(issue, null, null);
-        assertTrue(r.flags().contains(TemplateFillService.PERIOD_CROSSES_TEMPLATE_VERSION_FLAG));
+        assertEquals("NONE", r.templateId());
+        assertFalse(r.hasTemplate());
+        assertTrue(r.flags().contains("no_template_available"));
+        assertFalse(r.flags().contains(TemplateFillService.PERIOD_CROSSES_TEMPLATE_VERSION_FLAG));
         assertFalse(r.flags().contains(TemplateFillService.FLAG_TEMPLATE_WINDOW_MISMATCH));
-        assertEquals("TPL-X", r.templateId());
-        assertEquals(2, r.templateVersion());
     }
 
     @Test
-    void unreadablePeriodGetsTheLatestVersionWithAWarnFlag() {
+    void unreadablePeriod_getsNoTemplate_whenTheVersionsHaveDates() {
+        // phase A3: before, the latest version was used with warn:period_not_normalised (never checked against the period)
         TemplateFillService.TemplateSelection sel = serviceWithTwoVersions().selectTemplate("CARD-X", "the audit period");
-        assertNotNull(sel.template());
-        assertEquals(2, sel.template().version());
-        assertNull(sel.reason());
-        assertEquals(List.of(TemplateFillService.FLAG_PERIOD_NOT_NORMALISED), sel.flags());
+        assertNull(sel.template());
+        assertTrue(sel.reason().contains("could not be read as dates"), sel.reason());
+        assertTrue(sel.flags().isEmpty());
         assertEquals("no active, provisional or draft template exists for the card",
                 serviceWithTwoVersions().selectTemplate("CARD-NONE", "FY 2020-21").reason());
     }

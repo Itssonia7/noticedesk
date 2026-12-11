@@ -142,11 +142,6 @@ public class TemplateFillService {
         List<String> allMissingVars = new ArrayList<>();
         List<String> allFlags = new ArrayList<>();
         Map<String, Map<String, Object>> flagDetails = new LinkedHashMap<>();
-        if (selection.crossesVersionBoundary()) {
-            log.warn("Issue #{} period {} crosses a template version boundary for card {}; using version {} (in force on {})",
-                    issue.issueNo(), period, cardId, template.version(), selection.period().end());
-            allFlags.add(PERIOD_CROSSES_TEMPLATE_VERSION_FLAG);
-        }
         for (String f : selection.flags()) {
             if (FLAG_TEMPLATE_WINDOW_MISMATCH.equals(f)) {
                 log.warn("Issue #{}: no template version of card {} covers the period {} ({} to {}); nearest version {} ({} to {}) used",
@@ -323,16 +318,13 @@ public class TemplateFillService {
     }
 
     /**
-     * Picks the template version of the card for the issue period (normalised by {@link PeriodNormalizer},
-     * start clamped to {@link #GST_START}):
-     * <ol>
-     *   <li>among the versions whose effective window OVERLAPS the period, the one in force on the period's
-     *       end, else the one in force on its start, else the highest overlapping version;</li>
-     *   <li>when no version overlaps, the version whose window is nearest to the period (smallest gap),
-     *       with {@link #FLAG_TEMPLATE_WINDOW_MISMATCH};</li>
-     *   <li>when the period cannot be read, the latest version, with {@link #FLAG_PERIOD_NOT_NORMALISED}.</li>
-     * </ol>
-     * The template is null only when the card has no active / provisional (/ draft) template row at all.
+     * Picks the template version of the card for the issue period (normalised by {@link PeriodNormalizer}, start
+     * clamped to {@link #GST_START}): the highest version whose effective window covers EVERY month of the period
+     * ({@link ReadyDraftValidity}). No version covering the whole period (none overlaps, only part is covered, or the
+     * period spans two versions), or a period that cannot be read while a version has dates: no template, with the
+     * reason. Since phase A3 the nearest / latest version is never used with a warning, so
+     * {@link #FLAG_TEMPLATE_WINDOW_MISMATCH}, {@link #FLAG_PERIOD_NOT_NORMALISED} and
+     * {@link #PERIOD_CROSSES_TEMPLATE_VERSION_FLAG} are no longer raised (kept for findings stored on earlier drafts).
      */
     public TemplateSelection selectTemplate(String cardId, String period) {
         boolean allowDraft = properties == null || properties.getMatching() == null || properties.getMatching().isAllowDraftCards();
@@ -343,51 +335,27 @@ public class TemplateFillService {
                     "no " + (allowDraft ? "active, provisional or draft" : "active or provisional") + " template exists for the card");
         }
 
+        // phase A3: a version is used only when it covers every month of the period (ReadyDraftValidity, period part); a
+        // period no single version covers, or one that cannot be read while a version has dates, gets no template (the
+        // issue then takes the no-ready-draft path). The nearest / latest version is never used "with a warning".
+        ReadyDraftValidity.Verdict v = ReadyDraftValidity.check(null, candidates, period, null);
         Optional<PeriodNormalizer.Period> parsed = PeriodNormalizer.parse(period);
-        if (parsed.isEmpty()) {
-            ReplyTemplate latest = candidates.get(0);
-            Map<String, Object> details = new LinkedHashMap<>();
-            details.put("card_id", cardId);
-            details.put("period", period != null ? period : "");
-            details.put("template_id", latest.templateId());
-            details.put("template_version", latest.version());
-            return new TemplateSelection(latest, null, false, null,
-                    List.of(FLAG_PERIOD_NOT_NORMALISED), Map.of(FLAG_PERIOD_NOT_NORMALISED, details));
+        PeriodNormalizer.Period p = parsed.map(TemplateFillService::clampToGst).orElse(null);
+        List<String> periodFailures = v.failures().stream()
+                .filter(f -> ReadyDraftValidity.PART_PERIOD.equals(f.part())).map(ReadyDraftValidity.Failure::reason).toList();
+        if (!periodFailures.isEmpty()) {
+            return new TemplateSelection(null, p, false, "ready draft not valid for this notice: period: " + String.join("; ", periodFailures));
         }
+        ReplyTemplate chosen = candidates.stream().filter(t -> p == null
+                || ReadyDraftValidity.inside(t.effectiveFrom(), t.effectiveTo(), ReadyDraftValidity.wholeMonths(p))).findFirst()
+                .orElse(candidates.get(0));
+        return new TemplateSelection(chosen, p, false, null);
+    }
 
-        PeriodNormalizer.Period p = clampToGst(parsed.get());
-        List<ReplyTemplate> overlapping = candidates.stream().filter(t -> overlaps(t, p)).toList();
-        if (!overlapping.isEmpty()) {
-            ReplyTemplate chosen = overlapping.stream().filter(t -> inForceOn(t, p.end())).findFirst()
-                    .or(() -> overlapping.stream().filter(t -> inForceOn(t, p.start())).findFirst())
-                    .orElse(overlapping.get(0));
-            // another version applies to part of the period when any version boundary falls inside it
-            boolean crosses = candidates.stream().anyMatch(t -> boundaryInside(t, p));
-            return new TemplateSelection(chosen, p, crosses, null);
-        }
-
-        // no version covers any part of the period: the nearest window (ties -> highest version)
-        ReplyTemplate nearest = candidates.get(0);
-        long best = gapDays(nearest, p);
-        for (ReplyTemplate t : candidates) {
-            long gap = gapDays(t, p);
-            if (gap < best) {
-                best = gap;
-                nearest = t;
-            }
-        }
-        Map<String, Object> details = new LinkedHashMap<>();
-        details.put("card_id", cardId);
-        details.put("period", period);
-        details.put("period_start", p.start().toString());
-        details.put("period_end", p.end().toString());
-        details.put("template_id", nearest.templateId());
-        details.put("template_version", nearest.version());
-        details.put("template_effective_from", nearest.effectiveFrom() != null ? nearest.effectiveFrom().toString() : "");
-        details.put("template_effective_to", nearest.effectiveTo() != null ? nearest.effectiveTo().toString() : "");
-        details.put("gap_days", best);
-        return new TemplateSelection(nearest, p, false, null,
-                List.of(FLAG_TEMPLATE_WINDOW_MISMATCH), Map.of(FLAG_TEMPLATE_WINDOW_MISMATCH, details));
+    /** Every template version of the card the fill may use (active / provisional, draft when allowed), highest first. */
+    public List<ReplyTemplate> templateVersions(String cardId) {
+        boolean allowDraft = properties == null || properties.getMatching() == null || properties.getMatching().isAllowDraftCards();
+        return cardId == null ? List.of() : loadTemplatesForCard(cardId, allowDraft);
     }
 
     /** The period with its start (and, for a wholly pre-GST period, its end) moved up to {@link #GST_START}. */
@@ -395,33 +363,6 @@ public class TemplateFillService {
         if (!p.start().isBefore(GST_START)) return p;
         LocalDate end = p.end().isBefore(GST_START) ? GST_START : p.end();
         return new PeriodNormalizer.Period(GST_START, end);
-    }
-
-    private static boolean inForceOn(ReplyTemplate t, LocalDate date) {
-        return (t.effectiveFrom() == null || !date.isBefore(t.effectiveFrom()))
-                && (t.effectiveTo() == null || !date.isAfter(t.effectiveTo()));
-    }
-
-    /** True when the template's effective window and the period share at least one day. */
-    private static boolean overlaps(ReplyTemplate t, PeriodNormalizer.Period p) {
-        return (t.effectiveFrom() == null || !t.effectiveFrom().isAfter(p.end()))
-                && (t.effectiveTo() == null || !t.effectiveTo().isBefore(p.start()));
-    }
-
-    /** True when the template starts after the period's first day or ends before its last day (a version boundary inside the period). */
-    private static boolean boundaryInside(ReplyTemplate t, PeriodNormalizer.Period p) {
-        boolean startsInside = t.effectiveFrom() != null && t.effectiveFrom().isAfter(p.start()) && !t.effectiveFrom().isAfter(p.end());
-        boolean endsInside = t.effectiveTo() != null && !t.effectiveTo().isBefore(p.start()) && t.effectiveTo().isBefore(p.end());
-        return startsInside || endsInside;
-    }
-
-    /** Days between the period and the template window (0 when they overlap). */
-    private static long gapDays(ReplyTemplate t, PeriodNormalizer.Period p) {
-        if (overlaps(t, p)) return 0;
-        if (t.effectiveFrom() != null && t.effectiveFrom().isAfter(p.end())) {
-            return java.time.temporal.ChronoUnit.DAYS.between(p.end(), t.effectiveFrom());
-        }
-        return java.time.temporal.ChronoUnit.DAYS.between(t.effectiveTo(), p.start());
     }
 
     private List<ReplyTemplate> loadTemplatesForCard(String cardId, boolean allowDraft) {

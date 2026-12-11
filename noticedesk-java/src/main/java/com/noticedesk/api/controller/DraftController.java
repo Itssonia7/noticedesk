@@ -410,6 +410,8 @@ public class DraftController {
             m.put("facts", jsonValue(r.get("facts")));
             m.put("writer", r.get("writer"));
             m.put("rejected_card_id", r.get("rejected_card_id"));
+            m.put("proposed_card_id", r.get("proposed_card_id"));
+            m.put("status_reason", r.get("status_reason"));
             issues.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<>();
