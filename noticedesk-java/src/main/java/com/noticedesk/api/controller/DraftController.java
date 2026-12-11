@@ -383,8 +383,10 @@ public class DraftController {
     /**
      * The draft's issues as the run matched and wrote them (issue_matches, one row per issue, restored real values):
      * issue number, kind, notice paragraphs, match status, chosen and alternate card ids, why, the "not this if" checks,
-     * the facts to confirm with the client, flags, facts and the writer of the section. 404 for a draft of another
-     * firm (row-level security and the tenant filter both apply).
+     * the facts to confirm with the client, flags, facts and the writer of the section; for an issue the system was unsure
+     * about (phase A4), its candidates (card id, reason, and why the ready draft is not valid when so), the deciding facts
+     * and, once a CA has chosen, the chosen card, who, when and the note. 404 for a draft of another firm (row-level
+     * security and the tenant filter both apply).
      */
     @GetMapping("/drafts/{id}/issues")
     @Transactional
@@ -412,6 +414,13 @@ public class DraftController {
             m.put("rejected_card_id", r.get("rejected_card_id"));
             m.put("proposed_card_id", r.get("proposed_card_id"));
             m.put("status_reason", r.get("status_reason"));
+            // phase A4: an unsure issue's candidates and deciding facts, and the CA's choice once made
+            m.put("candidates", jsonValue(r.get("candidates")));
+            m.put("deciding_facts", jsonValue(r.get("deciding_facts")));
+            m.put("chosen_card_id", r.get("chosen_card_id"));
+            m.put("chosen_by", r.get("chosen_by") != null ? r.get("chosen_by").toString() : null);
+            m.put("chosen_at", r.get("chosen_at") != null ? r.get("chosen_at").toString() : null);
+            m.put("chosen_note", r.get("chosen_note"));
             issues.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<>();

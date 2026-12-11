@@ -2,6 +2,10 @@ package com.noticedesk.api.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.noticedesk.api.agent.IssueMatchingAgent.UnsureCandidate;
+import com.noticedesk.api.controller.DraftController;
+import com.noticedesk.api.exception.NotFoundException;
+import com.noticedesk.api.security.AuthClaims;
+import com.noticedesk.api.security.TenantContextHolder;
 import com.noticedesk.api.testsupport.PostgresRig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +45,7 @@ class UnsureOnPostgresTest {
 
     @AfterEach
     void tearDown() {
+        TenantContextHolder.clear();
         if (pg != null) pg.close();
     }
 
@@ -82,5 +87,24 @@ class UnsureOnPostgresTest {
         assertThrows(org.springframework.dao.DataAccessException.class, () -> pg.inTenant(tenant, () -> pg.jdbc.update(
                 "INSERT INTO issue_matches (tenant_id, notice_id, issue_no, status) VALUES (:t, :n, 9, 'maybe')",
                 Map.of("t", tenant, "n", ids.get("notice")))));
+    }
+
+    @Test
+    void theIssuesRouteReturnsTheCandidatesAndDecidingFacts_forTheCallersFirmOnly() {
+        assertNull(pg.inTenant(tenant, () -> IssueMatchStore.saveInSavepoint(pg.jdbc, new ObjectMapper(), tenant, ids.get("notice"),
+                draftId, List.of(unsureRow()))));
+        DraftController controller = new DraftController(pg.jdbc, null, null, null, null, null);
+        TenantContextHolder.set(new AuthClaims(UUID.randomUUID().toString(), tenant.toString(), null));
+        Map<String, Object> out = pg.tx.execute(s -> controller.getIssues(draftId));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> issue = ((List<Map<String, Object>>) out.get("issues")).get(0);
+        assertEquals("unsure", issue.get("status"));
+        assertEquals(List.of(Map.of("card_id", "NDK-921", "reason", "agency did not opt for forward charge"),
+                Map.of("card_id", "NDK-922", "reason", "agency opted for forward charge",
+                        "ready_draft_not_valid", "period: the ready draft is valid from 01-04-2024")), issue.get("candidates"));
+        assertEquals(List.of("Did the goods transport agency opt to pay tax under forward charge?"), issue.get("deciding_facts"));
+        assertNull(issue.get("chosen_card_id"));
+        TenantContextHolder.set(new AuthClaims(UUID.randomUUID().toString(), otherTenant.toString(), null));
+        assertThrows(NotFoundException.class, () -> pg.tx.execute(s -> controller.getIssues(draftId)));
     }
 }
