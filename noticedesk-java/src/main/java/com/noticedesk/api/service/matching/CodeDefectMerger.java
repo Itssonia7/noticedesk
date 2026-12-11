@@ -117,8 +117,7 @@ public final class CodeDefectMerger {
         for (int idx : order) {
             MatchedIssue i = work.get(idx);
             Integer parent = i.parentIssueNo() != null ? oldToNew.getOrDefault(i.parentIssueNo(), i.parentIssueNo()) : null;
-            out.add(new MatchedIssue(indexToNew.get(idx), i.status(), i.kind(), i.cardIds(), i.alternateCardIds(), i.why(),
-                    i.notThisIfChecked(), i.facts(), i.noticeParas(), i.flags(), i.clientFactsToConfirm(), parent));
+            out.add(i.withNumbers(indexToNew.get(idx), parent));
         }
         Map<String, List<Integer>> newParaMap = paraMap;
         if (paraMap != null && !paraMap.isEmpty()) {
@@ -166,7 +165,6 @@ public final class CodeDefectMerger {
     private static MatchedIssue withFlag(MatchedIssue i, String flag) {
         List<String> flags = new ArrayList<>(i.flags() != null ? i.flags() : List.of());
         flags.add(flag);
-        return new MatchedIssue(i.issueNo(), i.status(), i.kind(), i.cardIds(), i.alternateCardIds(), i.why(), i.notThisIfChecked(),
-                i.facts(), i.noticeParas(), List.copyOf(flags), i.clientFactsToConfirm(), i.parentIssueNo());
+        return i.withFlags(flags);
     }
 }

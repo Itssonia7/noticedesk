@@ -169,6 +169,9 @@ noticedesk:
       timeout-seconds: ${GEMINI_TIMEOUT_SECONDS:180.0}
   matching:
     allow-draft-cards: ${ALLOW_DRAFT_CARDS:false}
+    # matching prompt: issue_matching_v4 (may answer "unsure" between sibling cards; given the objections counted by code)
+    # or issue_matching_v3 (the earlier prompt, for a comparison run)
+    prompt: ${MATCHING_PROMPT:issue_matching_v4}
     shortlist:
       # true: the matching prompt carries only the cards a shortlist keeps for the notice (stage pool, rarity-
       # weighted label scoring, AI title pass; an issue matched to no card goes to the new-issue writer)

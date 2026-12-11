@@ -250,6 +250,12 @@ public class AppProperties {
     @Data
     public static class Matching {
         private boolean allowDraftCards = false;
+        /**
+         * The matching prompt file under {@code prompts/} (env MATCHING_PROMPT): {@code issue_matching_v4} (default: the
+         * matcher may answer "unsure" between sibling cards and is given the objections the code counted) or
+         * {@code issue_matching_v3} (the earlier prompt, kept for a comparison run). Any other value falls back to v4.
+         */
+        private String prompt = "issue_matching_v4";
         private Shortlist shortlist = new Shortlist();
         private Citations citations = new Citations();
 
