@@ -481,7 +481,7 @@ public class IssueMatchingAgent {
     }
 
     /** The instruction line under the objections block of the user message (v4). */
-    static final String OBJECTIONS_INSTRUCTION = "Every listed objection must be accounted for by an issue (name its label or"
+    public static final String OBJECTIONS_INSTRUCTION = "Every listed objection must be accounted for by an issue (name its label or"
             + " paragraphs in that issue's notice_paras or why), including consequential demands such as interest, penalty and late"
             + " fee clauses, which may be grouped into one `consequential` issue per kind when the notice treats them together.";
 
