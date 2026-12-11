@@ -109,6 +109,7 @@ Stage 3 Notes:
   * Notice header read by code from the notice text (upload reading only where the text gives nothing): section Section 73 (upload reading), stage scn_73, notice no. SCN/MH/2023-24/606 (upload reading), dated 18-09-2023 (upload reading), tax period not found, financial year 2022-23 (upload reading), authority not found, reply due not found.
   * Code defect checks: limitation_73=ok (SCN 18.09.2023 vs Section 73 SCN deadline 30.09.2026 for FY 2022-23); premature_74=ok (not applicable: not a Section 74 SCN); din=cannot_test (issuing authority not stated in the header); signature=ok (no blank signature block in the last 25 lines); drc01a_reply_time=ok (not applicable: not a DRC-01A).
   * Objections in the notice by code: 0. Issues identified: 2. Uncovered: 0.
+  * Matched: 2. Partial: 0. Unsure: 0. No entry: 0. Uncovered: 0.
   * The notice's objections could not be counted by code for this layout; the issue list is the system's reading only.
   * Citations block: other reference 2.
   * Citations block: 2 official reference(s) (statutes, notifications, circulars ...) listed, not searched.

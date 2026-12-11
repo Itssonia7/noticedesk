@@ -524,6 +524,59 @@ public class DraftCheckService {
         return new DraftCheckResult(CHECK_OBJECTIONS_COVERED, "block", open.isEmpty(), details);
     }
 
+    /** Fewest words of reply text under an unsure issue's heading for {@link #unsureResolvedCheck} to count it as written. */
+    public static final int MIN_UNSURE_REPLY_WORDS = 12;
+
+    /**
+     * Phase A4 (blocking, one finding per unsure issue): an issue the matcher could not decide between two or three cards
+     * is never written; it fails while its gap marker is anywhere in the text, or while the part of Section 04 (Section 07
+     * for a defect) under its "Issue #N" heading holds fewer than {@link #MIN_UNSURE_REPLY_WORDS} words of reply text
+     * (markers, tags and the paragraph number left out). Details: the unsure issues still open (each with issue number,
+     * candidates, deciding facts and marker).
+     */
+    public DraftCheckResult unsureResolvedCheck(List<AssembledSection> sections, List<Map<String, Object>> unsure) {
+        StringBuilder raw = new StringBuilder();
+        for (AssembledSection s : sections != null ? sections : List.<AssembledSection>of()) {
+            if (s.bodyHtml() != null) raw.append(s.bodyHtml()).append('\n');
+        }
+        List<Map<String, Object>> open = new ArrayList<>();
+        for (Map<String, Object> u : unsure != null ? unsure : List.<Map<String, Object>>of()) {
+            Object marker = u.get(UnsureIssues.U_MARKER);
+            boolean markerLeft = marker != null && raw.indexOf(marker.toString()) >= 0;
+            Object no = u.get(UnsureIssues.U_ISSUE_NO);
+            boolean written = no != null && (replyWords(getSectionHtml(sections, 4), no.toString()) >= MIN_UNSURE_REPLY_WORDS
+                    || replyWords(getSectionHtml(sections, 7), no.toString()) >= MIN_UNSURE_REPLY_WORDS);
+            if (markerLeft || !written) open.add(u);
+        }
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("unsure", open);
+        return new DraftCheckResult(UnsureIssues.CHECK_UNSURE_RESOLVED, "block", open.isEmpty(), details);
+    }
+
+    /**
+     * Words of reply text in {@code html} under the heading that names "Issue #n" (an h3 starting with it), up to the next
+     * heading; without such a heading, after the first mention of "Issue #n". 0 when the issue is not named at all.
+     */
+    static int replyWords(String html, String issueNo) {
+        if (html == null || html.isEmpty()) return 0;
+        String id = "Issue #" + Pattern.quote(issueNo) + "(?![0-9])";
+        Matcher h = Pattern.compile("<h3>\\s*" + id + "[^<]*</h3>").matcher(html);
+        int from;
+        if (h.find()) {
+            from = h.end();
+        } else {
+            Matcher m = Pattern.compile(id).matcher(html);
+            if (!m.find()) return 0;
+            from = m.end();
+        }
+        int next = html.indexOf("<h3", from);
+        String body = html.substring(from, next >= 0 ? next : html.length())
+                .replaceAll("<!--.*?-->", " ").replaceAll("\\[\\[[^\\]]*\\]\\]", " ").replaceAll("<[^>]+>", " ");
+        int words = 0;
+        for (String w : body.trim().split("\\s+")) if (w.matches(".*\\p{L}.*")) words++;
+        return words;
+    }
+
     /** True when the answering text names the objection's label, states one of its amounts, or carries its heading. */
     private static boolean answered(String text, String norm, Map<String, Object> o) {
         Object label = o.get(OBJ_LABEL);

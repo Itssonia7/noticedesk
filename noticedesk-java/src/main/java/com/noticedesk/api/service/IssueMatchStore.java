@@ -27,12 +27,13 @@ public final class IssueMatchStore {
     public static final String INSERT_SQL = """
             INSERT INTO issue_matches (
                 tenant_id, notice_id, draft_id, issue_no, kind, status, card_ids, alternate_card_ids, notice_paras,
-                facts, why, not_this_if, facts_to_confirm, flags, writer, rejected_card_id, proposed_card_id, status_reason
+                facts, why, not_this_if, facts_to_confirm, flags, writer, rejected_card_id, proposed_card_id, status_reason,
+                candidates, deciding_facts
             ) VALUES (
                 CAST(:tid AS UUID), CAST(:nid AS UUID), CAST(:did AS UUID), :issueNo, :kind, :status,
                 CAST(:cardIds AS JSONB), CAST(:altIds AS JSONB), CAST(:paras AS JSONB),
                 CAST(:facts AS JSONB), :why, CAST(:notThisIf AS JSONB), CAST(:toConfirm AS JSONB), CAST(:flags AS JSONB), :writer,
-                :rejectedCardId, :proposedCardId, :statusReason
+                :rejectedCardId, :proposedCardId, :statusReason, CAST(:candidates AS JSONB), CAST(:decidingFacts AS JSONB)
             )
             """;
 
@@ -41,7 +42,8 @@ public final class IssueMatchStore {
                    im.alternate_card_ids::text AS alternate_card_ids, im.notice_paras::text AS notice_paras, im.why,
                    im.not_this_if::text AS not_this_if, im.facts_to_confirm::text AS facts_to_confirm,
                    im.flags::text AS flags, im.facts::text AS facts, im.writer, im.rejected_card_id, im.proposed_card_id, im.status_reason,
-                   im.notice_id, im.draft_id, im.created_at
+                   im.candidates::text AS candidates, im.deciding_facts::text AS deciding_facts, im.chosen_card_id, im.chosen_by,
+                   im.chosen_at, im.chosen_note, im.notice_id, im.draft_id, im.created_at
             FROM issue_matches im
             WHERE im.draft_id = :did AND im.tenant_id = CAST(:tid AS uuid)
             ORDER BY im.issue_no
@@ -67,6 +69,8 @@ public final class IssueMatchStore {
                 p.put("notThisIf", m.writeValueAsString(r.notThisIf()));
                 p.put("toConfirm", m.writeValueAsString(r.factsToConfirm()));
                 p.put("flags", m.writeValueAsString(r.flags()));
+                p.put("candidates", m.writeValueAsString(r.candidatesForStorage()));
+                p.put("decidingFacts", m.writeValueAsString(r.decidingFacts()));
             } catch (Exception e) {
                 throw new IllegalStateException("could not serialise issue match #" + r.issueNo(), e);
             }

@@ -20,7 +20,9 @@ public final class FindingSeverity {
      * <ul>
      *   <li>an issue or demand of the notice the reply does not answer: CHECK_EVERY_ISSUE_ANSWERED (the matcher's issues)
      *       and CHECK_DEMAND_LINES_ANSWERED (demand lines read from the notice text by code), and CHECK_OBJECTIONS_COVERED
-     *       (an objection the code counted in the notice that no issue the matcher returned covers; phase A3);</li>
+     *       (an objection the code counted in the notice that no issue the matcher returned covers; phase A3), and
+     *       CHECK_UNSURE_RESOLVED (an issue the matcher could not decide between two or three cards, awaiting a CA's choice
+     *       and reply; phase A4);</li>
      *   <li>total demand / figures not matching the notice: CHECK_FIGURE_CONSISTENCY;</li>
      *   <li>a CASE-LAW citation that failed verification or was never verified: CHECK_AI_CITATIONS_VERIFIED (AI-written
      *       case law searched in this run) and CHECK_TEMPLATE_CITATIONS_VERIFIED (template case law whose stored one-time
@@ -43,6 +45,7 @@ public final class FindingSeverity {
             "CHECK_EVERY_ISSUE_ANSWERED",
             "CHECK_DEMAND_LINES_ANSWERED",
             "CHECK_OBJECTIONS_COVERED",
+            "CHECK_UNSURE_RESOLVED",
             "CHECK_FIGURE_CONSISTENCY",
             "CHECK_AI_CITATIONS_VERIFIED",
             "CHECK_TEMPLATE_CITATIONS_VERIFIED",

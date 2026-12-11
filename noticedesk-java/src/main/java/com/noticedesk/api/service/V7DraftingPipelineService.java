@@ -53,6 +53,7 @@ import com.noticedesk.api.service.matching.PrayerStripper;
 import com.noticedesk.api.service.matching.ReadyDraftValidity;
 import com.noticedesk.api.service.matching.NoticeObjections;
 import com.noticedesk.api.service.matching.ObjectionCoverage;
+import com.noticedesk.api.service.matching.UnsureIssues;
 import com.noticedesk.api.service.matching.ReplyAssemblyService;
 import com.noticedesk.api.service.matching.ReplyAssemblyService.AiFragment;
 import com.noticedesk.api.service.matching.ReplyAssemblyService.AiIssueContent;
@@ -457,6 +458,16 @@ public class V7DraftingPipelineService {
             matchingResult = matchingResult.withIssues(issues);
         }
 
+        // ---- Stage 1a+ (phase A4): an unsure issue (two or three shown cards fit, the deciding fact is not in the notice)
+        // is never written; its candidates pass the same ready-draft validity test, and fewer than two usable candidates
+        // reduce it (one: partial on that card, written by the partial writer; none: none)
+        List<MatchedIssue> unsureGated = applyUnsureGate(issues, noticeSectionRaw, noticeType,
+                StageResolver.resolve(triageType != null ? triageType.toString() : null, fullOcrText), fullOcrText, noticeId, notes);
+        if (unsureGated != issues) {
+            issues = unsureGated;
+            matchingResult = matchingResult.withIssues(issues);
+        }
+
         // ---- Stage 1a+: ready-draft validity (period / section / stage) by code, before any template is read; a ready
         // draft outside its validity is not used: the issue becomes 'none' and takes the no-ready-draft path
         ValidityGate validity = applyValidityGate(issues, noticeSectionRaw, noticeType,
@@ -479,10 +490,14 @@ public class V7DraftingPipelineService {
         }
         // issue_matches rows are stored with the draft (V7DraftRunner), restored and with the writer of each issue
 
-        // ---- Stage 2: code template fill
+        // the unsure issues: one partner note line and one entry for the blocking check each (no fill, no writer, no cost)
+        List<Map<String, Object>> unsureEntries = unsureEntries(issues, notes);
+
+        // ---- Stage 2: code template fill (never for an unsure issue: no card has been chosen)
         List<FilledTemplateResult> filledTemplates = new ArrayList<>();
         for (MatchedIssue issue : issues) {
-            filledTemplates.add(templateFillService.fillTemplateForIssue(issue, matchingResult.notice(), input));
+            filledTemplates.add(issue.isUnsure() ? notFilled(issue)
+                    : templateFillService.fillTemplateForIssue(issue, matchingResult.notice(), input));
         }
 
         // ---- Stage 3: AI writers
@@ -500,6 +515,11 @@ public class V7DraftingPipelineService {
             MatchedIssue issue = issues.get(i);
             FilledTemplateResult ft = filledTemplates.get(i);
             writers.put(issue.issueNo(), writerOf(issue, ft));
+            if (issue.isUnsure()) {
+                // awaiting a CA's choice between the candidates: a marked gap, no writer call
+                writers.put(issue.issueNo(), IssueMatchRecord.WRITER_PARTNER);
+                continue;
+            }
             // a full match filled from a template (any version chosen by period overlap) never reaches a writer
             if (!ReplyAssemblyService.needsAiWriter(issue, ft)) continue;
             Object codeDefectNote = issue.facts() != null ? issue.facts().get(CodeDefectMerger.FACT_PARTNER_NOTE) : null;
@@ -754,6 +774,8 @@ public class V7DraftingPipelineService {
         // reported with them, not again by the demand-lines check
         DraftCheckResult objectionCheck = draftCheckService.objectionCoverageCheck(assemblyResult.sections(), objections.uncovered());
         if (!objections.uncovered().isEmpty()) checkResults.add(objectionCheck);
+        // phase A4: one blocking finding per unsure issue until a CA has written its reply (or an admin overrides)
+        if (!unsureEntries.isEmpty()) checkResults.add(draftCheckService.unsureResolvedCheck(assemblyResult.sections(), unsureEntries));
         checkResults.addAll(objections.warnings());
         checkResults.addAll(matchingLogWarnings);
         checkResults.add(draftCheckService.demandCoverageCheck(assemblyResult.sections(), fullOcrText,
@@ -802,7 +824,8 @@ public class V7DraftingPipelineService {
                 assemblyResult.paragraphSourceMap(),
                 checkResults,
                 aiRecords,
-                withObjections(checkContext(draftSection, draftStage, matchingResult, citationReport.contextEntries()), objections),
+                withUnsure(withObjections(checkContext(draftSection, draftStage, matchingResult, citationReport.contextEntries()), objections),
+                        unsureEntries),
                 withUncovered(issueMatchRecords(issues, writers), objections),
                 matchingLog
         );
@@ -822,6 +845,129 @@ public class V7DraftingPipelineService {
         Map<String, Object> out = new LinkedHashMap<>(ctx != null ? ctx : Map.of());
         out.put(CTX_UNCOVERED_OBJECTIONS, o != null ? o.uncovered() : List.of());
         return out;
+    }
+
+    /** The check context with the unsure issues (re-checked when the text is edited). */
+    static Map<String, Object> withUnsure(Map<String, Object> ctx, List<Map<String, Object>> unsure) {
+        Map<String, Object> out = new LinkedHashMap<>(ctx != null ? ctx : Map.of());
+        out.put(UnsureIssues.CTX_UNSURE_ISSUES, unsure != null ? unsure : List.of());
+        return out;
+    }
+
+    /** An empty fill result for an issue no template is filled for (an unsure issue: no card has been chosen). */
+    static FilledTemplateResult notFilled(MatchedIssue issue) {
+        return new FilledTemplateResult("NONE", 0, null, null, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), false);
+    }
+
+    /** The titles of the cards by id (empty without catalogue access). */
+    Map<String, String> cardTitlesById() {
+        Map<String, String> out = new HashMap<>();
+        if (catalogueService == null) return out;
+        try {
+            catalogueService.cardsById().forEach((id, c) -> {
+                if (c != null && c.title() != null) out.put(id, c.title());
+            });
+        } catch (RuntimeException e) {
+            log.debug("card titles not read: {}", e.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * Phase A4: one partner note line and one entry for {@link DraftCheckService#unsureResolvedCheck} per unsure issue (the
+     * candidates by id and title with their reasons, the deciding facts, the marker of the gap).
+     */
+    List<Map<String, Object>> unsureEntries(List<MatchedIssue> issues, List<String> notes) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        Map<String, String> titles = null;
+        for (MatchedIssue i : issues != null ? issues : List.<MatchedIssue>of()) {
+            if (!i.isUnsure()) continue;
+            if (titles == null) titles = cardTitlesById();
+            out.add(UnsureIssues.entry(i, titles));
+            List<String> named = new ArrayList<>();
+            for (IssueMatchingAgent.UnsureCandidate c : i.candidates()) named.add(UnsureIssues.candidateText(c, titles, false));
+            notes.add(HtmlSanitizer.sanitize("Issue #" + i.issueNo() + ": UNSURE between " + UnsureIssues.joinIds(named)
+                    + ": the notice does not state the fact that decides between them, so no reply was drafted and no AI cost was"
+                    + " spent. To decide: " + UnsureIssues.decidingText(i) + ". A CA chooses the entry (POST /v1/drafts/{id}/issues/"
+                    + i.issueNo() + "/choose) or writes the reply at the marked gap in Section 04."));
+        }
+        return out;
+    }
+
+    /** Result of {@link #readyDraftNotValid}: null when the card's ready draft (if any) may be used for the period. */
+    private String readyDraftNotValid(String cardId, Object period, Map<String, IssueCard> cards, ReadyDraftValidity.NoticeContext notice) {
+        if (cardId == null || period == null || period.toString().isBlank()) return null;
+        List<ReplyTemplate> versions = templateFillService.templateVersions(cardId);
+        if (versions.isEmpty()) return null;   // no ready draft at all: nothing to refuse
+        ReadyDraftValidity.Verdict v = ReadyDraftValidity.check(cards.get(cardId), versions, period.toString(), notice);
+        return v.valid() ? null : v.reason();
+    }
+
+    /**
+     * Phase A4. Every candidate of an unsure issue passes the ready-draft validity test of {@link #applyValidityGate}: a
+     * candidate whose ready draft is not valid for the notice stays listed, marked with the reason. When fewer than two
+     * usable candidates are left: one makes the issue {@code partial} on that card (flag {@code reduced_from_unsure}, then
+     * written by the partial writer as any partial match); none makes it {@code none} (flag {@code reduced_from_unsure},
+     * and {@code ready_draft_not_valid} naming the first candidate, so the row keeps it as the proposed entry). Returns the
+     * same list instance when nothing changed.
+     */
+    List<MatchedIssue> applyUnsureGate(List<MatchedIssue> issues, String noticeSection, String headerStage, ResponseStage responseStage,
+                                       String text, UUID noticeId, List<String> notes) {
+        if (issues == null || issues.stream().noneMatch(MatchedIssue::isUnsure)) return issues;
+        Map<String, IssueCard> cards = catalogueService != null ? catalogueService.cardsById() : Map.of();
+        ReadyDraftValidity.NoticeContext notice = ReadyDraftValidity.NoticeContext.of(noticeSection, headerStage, responseStage, text);
+        List<MatchedIssue> out = new ArrayList<>(issues.size());
+        boolean changed = false;
+        for (MatchedIssue issue : issues) {
+            if (!issue.isUnsure()) {
+                out.add(issue);
+                continue;
+            }
+            Object period = issue.facts() != null ? issue.facts().get("period") : null;
+            List<IssueMatchingAgent.UnsureCandidate> marked = new ArrayList<>();
+            List<String> refusals = new ArrayList<>();
+            for (IssueMatchingAgent.UnsureCandidate c : issue.candidates()) {
+                String why = readyDraftNotValid(c.cardId(), period, cards, notice);
+                if (why != null) {
+                    marked.add(c.withReadyDraftNotValid(why));
+                    refusals.add(c.cardId() + " (" + why + ")");
+                    log.info("Notice {} issue #{}: unsure candidate {} has a ready draft not valid for the notice ({})", noticeId,
+                            issue.issueNo(), c.cardId(), why);
+                } else {
+                    marked.add(c);
+                }
+            }
+            List<IssueMatchingAgent.UnsureCandidate> usable = marked.stream().filter(IssueMatchingAgent.UnsureCandidate::usable).toList();
+            if (usable.size() >= 2) {
+                out.add(refusals.isEmpty() ? issue : issue.withCandidates(marked));
+                changed |= !refusals.isEmpty();
+                continue;
+            }
+            changed = true;
+            String because = "ready draft not valid for " + String.join(", ", refusals);
+            List<String> flags = new ArrayList<>(issue.flags() != null ? issue.flags() : List.of());
+            if (usable.size() == 1) {
+                String card = usable.get(0).cardId();
+                flags.add(IssueMatchingAgent.FLAG_REDUCED_FROM_UNSURE + ": " + because + "; partial on " + card);
+                out.add(new MatchedIssue(issue.issueNo(), IssueMatchingAgent.STATUS_PARTIAL, issue.kind(), List.of(card), List.of(),
+                        issue.why(), issue.notThisIfChecked(), issue.facts(), issue.noticeParas(), List.copyOf(flags),
+                        issue.clientFactsToConfirm(), issue.parentIssueNo()));
+                notes.add(HtmlSanitizer.sanitize("Issue #" + issue.issueNo() + ": the system was unsure between "
+                        + UnsureIssues.joinIds(issue.candidateIds()) + "; " + because + ", so it is treated as a partial match on "
+                        + card + " and written by the partial writer."));
+            } else {
+                String first = marked.get(0).cardId();
+                flags.add(IssueMatchingAgent.FLAG_REDUCED_FROM_UNSURE + ": " + because + "; no usable candidate");
+                flags.add(FLAG_READY_DRAFT_NOT_VALID + ": " + first + ": " + marked.get(0).readyDraftNotValid());
+                out.add(new MatchedIssue(issue.issueNo(), IssueMatchingAgent.STATUS_NONE, issue.kind(), List.of(), List.of(),
+                        issue.why(), issue.notThisIfChecked(), issue.facts(), issue.noticeParas(), List.copyOf(flags),
+                        issue.clientFactsToConfirm(), issue.parentIssueNo()));
+                notes.add(HtmlSanitizer.sanitize("Issue #" + issue.issueNo() + ": the system was unsure between "
+                        + UnsureIssues.joinIds(issue.candidateIds()) + "; " + because + ", so no candidate can be used: the issue is"
+                        + " treated as having no ready draft and written by the new-issue path."));
+            }
+        }
+        return changed ? out : issues;
     }
 
     /** The issue records followed by one {@value #STATUS_UNCOVERED} record per objection no issue covers. */
@@ -1455,7 +1601,7 @@ public class V7DraftingPipelineService {
      * </ul>
      * {@code noteLines} receives the two partner note lines.
      */
-    static Map<String, Object> buildMatchingLog(MatchingResult mr, List<String> noteLines) {
+    public static Map<String, Object> buildMatchingLog(MatchingResult mr, List<String> noteLines) {
         com.noticedesk.api.service.matching.MatchingTelemetry t = mr.telemetry();
         CardShortlister.Shortlist sl = mr.shortlist();
         Map<String, Object> shortlist = new LinkedHashMap<>();
@@ -1512,6 +1658,7 @@ public class V7DraftingPipelineService {
         List<Map<String, Object>> issues = new ArrayList<>();
         int matched = 0;
         int topChosen = 0;
+        int unsure = 0;
         for (MatchedIssue i : mr.issues() != null ? mr.issues() : List.<MatchedIssue>of()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("issue_no", i.issueNo());
@@ -1523,6 +1670,13 @@ public class V7DraftingPipelineService {
             m.put("alternates", alts);
             String rejected = IssueMatchingAgent.rejectedCardId(i.flags());
             if (rejected != null) m.put("rejected_card_id", rejected);
+            if (i.isUnsure()) {
+                // phase A4: the rank and score of each candidate the matcher could not decide between
+                List<Map<String, Object>> cands = new ArrayList<>();
+                for (String c : i.candidateIds()) cands.add(cardRank(c, rank, score));
+                m.put("candidates", cands);
+                unsure++;
+            }
             Boolean isTop = null;
             if (chosen != null && !rank.isEmpty()) {
                 matched++;
@@ -1541,6 +1695,7 @@ public class V7DraftingPipelineService {
         summary.put("cost_cache_inr", cost != null ? cost[2] : null);
         summary.put("matched_issues", rank.isEmpty() ? null : matched);
         summary.put("chosen_top_scored", rank.isEmpty() ? null : topChosen);
+        summary.put("unsure_issues", unsure);
         summary.put("reasoning_tokens", com.noticedesk.api.service.matching.MatchingTelemetry.REASONING_NOTE);
 
         noteLines.add("Matching cost: " + (cost != null ? "Rs " + cost[3].toPlainString() + " (input Rs " + cost[0].toPlainString()
@@ -1623,6 +1778,7 @@ public class V7DraftingPipelineService {
         int issueCount = issues != null ? issues.size() : 0;
         notes.add("Objections in the notice by code: " + cov.count() + ". Issues identified: " + issueCount + ". Uncovered: "
                 + cov.uncovered().size() + "." + (reading.found() ? " (read from the notice's " + layoutWords(reading.layout()) + ")" : ""));
+        notes.add(UnsureIssues.countsLine(issues, cov.uncovered().size()));
         for (NoticeObjections.Objection o : cov.uncovered()) {
             int no = next++;
             String marker = gapMarker(o);

@@ -103,6 +103,12 @@ public class DraftFindingsService {
                 : List.of();
         DraftCheckResult objections = checks.objectionCoverageCheck(sections, uncovered);
         results.add(objections);
+        // the unsure issues of generation (phase A4): still open while the gap marker stays or no reply is written under them
+        List<Map<String, Object>> unsure = c.get(com.noticedesk.api.service.matching.UnsureIssues.CTX_UNSURE_ISSUES) != null
+                ? om.convertValue(c.get(com.noticedesk.api.service.matching.UnsureIssues.CTX_UNSURE_ISSUES),
+                new TypeReference<List<Map<String, Object>>>() {})
+                : List.of();
+        results.add(checks.unsureResolvedCheck(sections, unsure));
         results.add(checks.demandCoverageCheck(sections, noticeText, DraftCheckService.lineKeysOf(objections)));
         results.add(checks.anonymisationTokenCheck(sections));
 

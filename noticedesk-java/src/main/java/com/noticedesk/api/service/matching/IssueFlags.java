@@ -14,16 +14,20 @@ import java.util.*;
 public final class IssueFlags {
 
     /** Issue flag names shown, with the severity of a flag written without one ("stage_corrected: A -> B"). */
-    static final Map<String, String> VISIBLE = Map.of(
-            StageResolver.ISSUE_FLAG_STAGE_CORRECTED, "info",
-            StageResolver.ISSUE_FLAG_STAGE_MISMATCH, "warn",
-            "defect_added_by_code", "info",
-            "defect_confirmed_by_code", "info",
-            "defect_disputed_by_code", "warn",
+    static final Map<String, String> VISIBLE = Map.ofEntries(
+            // phase A4: an unsure answer reduced to partial / none, an unknown status from the model, a candidate not shown
+            Map.entry(com.noticedesk.api.agent.IssueMatchingAgent.FLAG_REDUCED_FROM_UNSURE, "warn"),
+            Map.entry(com.noticedesk.api.agent.IssueMatchingAgent.FLAG_UNKNOWN_STATUS, "warn"),
+            Map.entry(com.noticedesk.api.agent.IssueMatchingAgent.FLAG_CANDIDATE_NOT_SHOWN, "info"),
+            Map.entry(StageResolver.ISSUE_FLAG_STAGE_CORRECTED, "info"),
+            Map.entry(StageResolver.ISSUE_FLAG_STAGE_MISMATCH, "warn"),
+            Map.entry("defect_added_by_code", "info"),
+            Map.entry("defect_confirmed_by_code", "info"),
+            Map.entry("defect_disputed_by_code", "warn"),
             // the matcher chose a card it was not shown in that call: treated as no match (warning per issue)
-            com.noticedesk.api.agent.IssueMatchingAgent.FLAG_CARD_NOT_SHOWN, "warn",
+            Map.entry(com.noticedesk.api.agent.IssueMatchingAgent.FLAG_CARD_NOT_SHOWN, "warn"),
             // the card's ready draft is outside its validity (period / section / stage) and was not used (warning per issue)
-            com.noticedesk.api.service.V7DraftingPipelineService.FLAG_READY_DRAFT_NOT_VALID, "warn");
+            Map.entry(com.noticedesk.api.service.V7DraftingPipelineService.FLAG_READY_DRAFT_NOT_VALID, "warn"));
 
     private static final Set<String> SEVERITIES = Set.of("block", "warn", "info");
 

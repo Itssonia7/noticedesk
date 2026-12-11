@@ -125,6 +125,7 @@ Stage 3 Notes:
   * Code defect checks: limitation_73=ok (SCN 22.10.2023 vs Section 73 SCN deadline 30.09.2027 for FY 2023-24); premature_74=ok (not applicable: not a Section 74 SCN); din=defect (central-tax document dated 22.10.2023: no DIN line, on/after 08.11.2019); signature=ok (no blank signature block in the last 25 lines); drc01a_reply_time=ok (not applicable: not a DRC-01A).
   * Issue #2: defect added by code check din (central-tax document dated 22.10.2023: no DIN line, on/after 08.11.2019); card NDK-141.
   * Objections in the notice by code: 3. Issues identified: 2. Uncovered: 1. (read from the notice's demand clauses)
+  * Matched: 1. Partial: 1. Unsure: 0. No entry: 0. Uncovered: 1.
   * Issue #3: UNCOVERED objection of the notice: Demand clause (c) ("Penalty under Section 73(9) should not be imposed"), paragraph 5, no amount stated: not identified by the system, so no reply was drafted and no AI cost was spent; a CA must add the reply at the marked gap in Section 04.
   * Issue #2 (full): no usable template, written by the new-issue writer.
   * Issue #2: new-issue writer returned no usable output; left to the partner (write manually).

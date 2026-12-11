@@ -91,7 +91,9 @@ class ControllerSqlMatchesMigrationsTest {
                 // V39 (phase A3): the card the matcher chose but was not shown
                 "rejected_card_id",
                 // V40: the proposed entry whose ready draft was refused, and why the issue has its status
-                "proposed_card_id", "status_reason")) {
+                "proposed_card_id", "status_reason",
+                // V43 (phase A4): an unsure issue's candidates and deciding facts, and the CA's choice
+                "candidates", "deciding_facts", "chosen_card_id", "chosen_by", "chosen_at", "chosen_note")) {
             assertTrue(schema.hasColumn("issue_matches", c), "issue_matches." + c);
         }
         assertEquals(List.of(), schema.check(com.noticedesk.api.service.IssueMatchStore.INSERT_SQL));
@@ -99,6 +101,8 @@ class ControllerSqlMatchesMigrationsTest {
         // a column no migration creates fails here, in the ordinary run, without a database
         assertTrue(schema.check(com.noticedesk.api.service.IssueMatchStore.INSERT_SQL.replace("writer", "written_by"))
                 .contains("unknown column issue_matches.written_by (INSERT)"));
+        assertTrue(schema.check(com.noticedesk.api.service.IssueMatchStore.INSERT_SQL.replace("deciding_facts", "decisive_facts"))
+                .contains("unknown column issue_matches.decisive_facts (INSERT)"));
     }
 
     @Test

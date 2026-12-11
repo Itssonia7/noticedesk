@@ -109,7 +109,7 @@ public class ReplyAssemblyService {
     /** High-stakes narrative for sections 01 and 03 (printed after the code-built fact paragraphs). */
     public record HighStakesContent(String section01Html, String section03Html) {}
 
-    private enum IssueMode { TEMPLATE, MISSING_PERIOD, AI }
+    private enum IssueMode { TEMPLATE, MISSING_PERIOD, AI, UNSURE }
 
     /** Stage 2 only (no AI content): partial / unmatched issues get [[PENDING_AI]] markers. */
     public AssembledReplyResult assembleReply(
@@ -130,6 +130,8 @@ public class ReplyAssemblyService {
     }
 
     private static IssueMode modeFor(MatchedIssue issue, FilledTemplateResult ft) {
+        // phase A4: awaiting a CA's choice between the candidates: a marked gap only, never a template or a writer
+        if (issue.isUnsure()) return IssueMode.UNSURE;
         if ("full".equalsIgnoreCase(issue.status())) {
             if (ft != null && ft.periodMissing()) return IssueMode.MISSING_PERIOD;
             if (ft != null && ft.blocks() != null && !ft.blocks().isEmpty()) return IssueMode.TEMPLATE;
@@ -262,6 +264,10 @@ public class ReplyAssemblyService {
             sec04.append("<h3>").append(issueHeading(issue, matchedIssues)).append(" Grounds of Defence</h3>");
             FilledTemplateResult ft = templateMap.get(issue.issueNo());
             issueNoToRefTag.put(issue.issueNo(), "4." + sec04Sub[0]);
+            if (issue.isUnsure()) {
+                appendUnsureGap(sec04, 4, issue, sec04Sub, missingMarkers);
+                continue;
+            }
             appendIssueBody(sec04, 4, issue, ft, ai.get(issue.issueNo()), anchoredBlocks.get(issue.issueNo()),
                     sec04Sub, globalParaNo, blockIdToRefTag, finalSourceMap, pendingAiMarkers, missingMarkers, assemblyFlags, notes);
         }
@@ -307,6 +313,7 @@ public class ReplyAssemblyService {
                     sec01.append("[[MISSING: period]]");
                     addOnce(missingMarkers, "period");
                 }
+                case UNSURE -> sec01.append(UnsureIssues.summaryLine(issue));
                 case AI -> {
                     if (c == null || c.fragments() == null || c.fragments().isEmpty()) {
                         sec01.append(pendingMarker(issue.issueNo()));
@@ -381,6 +388,7 @@ public class ReplyAssemblyService {
         StringBuilder sec06 = new StringBuilder();
         int[] sec06Sub = {1};
         for (MatchedIssue issue : substantiveIssues) {
+            if (issue.isUnsure()) continue;   // nothing is written until a CA has chosen the entry
             sec06.append("<h3>Legal Submissions for Issue #").append(issue.issueNo()).append("</h3>");
             appendIssueBody(sec06, 6, issue, templateMap.get(issue.issueNo()), ai.get(issue.issueNo()), anchoredBlocks.get(issue.issueNo()),
                     sec06Sub, globalParaNo, blockIdToRefTag, finalSourceMap, pendingAiMarkers, missingMarkers, assemblyFlags, notes);
@@ -398,6 +406,10 @@ public class ReplyAssemblyService {
             for (MatchedIssue issue : defectIssues) {
                 sec07.append("<h3>Issue #").append(issue.issueNo()).append(" Procedural Objection</h3>");
                 issueNoToRefTag.put(issue.issueNo(), "7." + sec07Sub[0]);
+                if (issue.isUnsure()) {
+                    appendUnsureGap(sec07, 7, issue, sec07Sub, missingMarkers);
+                    continue;
+                }
                 appendIssueBody(sec07, 7, issue, templateMap.get(issue.issueNo()), ai.get(issue.issueNo()), anchoredBlocks.get(issue.issueNo()),
                         sec07Sub, globalParaNo, blockIdToRefTag, finalSourceMap, pendingAiMarkers, missingMarkers, assemblyFlags, notes);
             }
@@ -494,6 +506,7 @@ public class ReplyAssemblyService {
         sec13.append("<p><strong>Notice:</strong> ").append(noticeInfo != null && noticeInfo.noticeNumber() != null ? noticeInfo.noticeNumber() : "N/A")
              .append(" | Stage template: ").append(stageTemplateLabel).append(" | Section: ").append(noticeSec).append("</p>");
         sec13.append("<p><strong>Matched Issues & Templates:</strong></p><ul>");
+        Map<String, String> unsureTitles = matchedIssues.stream().anyMatch(MatchedIssue::isUnsure) ? cardTitles(matchedIssues) : Map.of();
         for (MatchedIssue issue : matchedIssues) {
             FilledTemplateResult ft = templateMap.get(issue.issueNo());
             AiIssueContent c = ai.get(issue.issueNo());
@@ -505,6 +518,7 @@ public class ReplyAssemblyService {
                   .append(" (v").append(ft != null ? ft.templateVersion() : 0).append(")")
                   .append(", Written by=").append(mode == IssueMode.TEMPLATE ? "template (code)"
                           : mode == IssueMode.MISSING_PERIOD ? "nothing (period missing)"
+                          : mode == IssueMode.UNSURE ? "nobody (awaiting a CA's choice of entry; no AI cost spent)"
                           : (c != null ? "AI " + c.writer() : "AI writer pending"));
             if (mode == IssueMode.AI && c != null && ft != null && ft.blocks() != null && !ft.blocks().isEmpty()) {
                 Set<String> used = anchoredBlocks.getOrDefault(issue.issueNo(), Set.of());
@@ -560,6 +574,9 @@ public class ReplyAssemblyService {
             // matching prompt v3.2: the card's CLIENT facts the notice cannot evidence; status never depends on them
             if (issue.clientFactsToConfirm() != null && !issue.clientFactsToConfirm().isEmpty()) {
                 sec13.append("<br/>Confirm with client: ").append(String.join("; ", issue.clientFactsToConfirm()));
+            }
+            if (mode == IssueMode.UNSURE) {
+                sec13.append("<br/>").append(HtmlSanitizer.sanitize(UnsureIssues.partnerDetail(issue, unsureTitles)));
             }
             sec13.append("</li>");
         }
@@ -649,14 +666,18 @@ public class ReplyAssemblyService {
         Map<String, String> out = new HashMap<>();
         if (jdbcTemplate == null || issues == null) return out;
         for (MatchedIssue i : issues) {
-            String id = i.primaryCardId();
-            if (id == null || out.containsKey(id)) continue;
-            try {
-                List<String> t = jdbcTemplate.queryForList(
-                        "SELECT title FROM issue_cards WHERE card_id = ? ORDER BY version DESC LIMIT 1", String.class, id);
-                if (!t.isEmpty() && t.get(0) != null) out.put(id, t.get(0));
-            } catch (RuntimeException e) {
-                log.debug("Card title lookup failed for {}: {}", id, e.getMessage());
+            List<String> ids = new ArrayList<>();
+            if (i.primaryCardId() != null) ids.add(i.primaryCardId());
+            ids.addAll(i.candidateIds());   // an unsure issue's candidates (phase A4)
+            for (String id : ids) {
+                if (id == null || out.containsKey(id)) continue;
+                try {
+                    List<String> t = jdbcTemplate.queryForList(
+                            "SELECT title FROM issue_cards WHERE card_id = ? ORDER BY version DESC LIMIT 1", String.class, id);
+                    if (!t.isEmpty() && t.get(0) != null) out.put(id, t.get(0));
+                } catch (RuntimeException e) {
+                    log.debug("Card title lookup failed for {}: {}", id, e.getMessage());
+                }
             }
         }
         return out;
@@ -687,6 +708,7 @@ public class ReplyAssemblyService {
             AiIssueContent c = ai.get(i.issueNo());
             String writer = c != null ? c.writer() : null;
             String writerNote = writer != null && writer.startsWith("none (") ? writer.substring(6).replaceAll("\\)$", "") : null;
+            if (i.isUnsure()) writerNote = "awaiting a CA's choice between " + UnsureIssues.joinIds(i.candidateIds());
             String kind = i.isDefect() ? LayoutMeta.KIND_DEFECT : i.isConsequential() ? LayoutMeta.KIND_CONSEQUENTIAL : LayoutMeta.KIND_DEMAND;
             issues.add(new LayoutMeta.IssueMeta(i.issueNo(), titles.get(i.issueNo()), issueAmount(i), kind, i.parentIssueNo(), writerNote, null));
         }
@@ -801,6 +823,16 @@ public class ReplyAssemblyService {
             if (!issue.isDefect() && placed.add(issue.issueNo())) out.add(issue);
         }
         return out;
+    }
+
+    /**
+     * Phase A4: the body of an unsure issue in Section 04 (or 07 for a defect): its marked gap only ("[[MISSING: reply to
+     * Issue 3 — awaiting CA choice between ... To decide: ...]]"); no template block and no writer text.
+     */
+    private static void appendUnsureGap(StringBuilder sb, int secNum, MatchedIssue issue, int[] sub, List<String> missingMarkers) {
+        String marker = UnsureIssues.marker(issue);
+        sb.append("<p>").append(secNum).append('.').append(sub[0]++).append(' ').append(marker).append("</p>");
+        addOnce(missingMarkers, marker.replaceAll("^\\[\\[MISSING:\\s*", "").replaceAll("\\]\\]$", ""));
     }
 
     /** "Issue #2 (consequential to Issue #1)" for a consequential issue with a parent in the notice, else "Issue #n". */

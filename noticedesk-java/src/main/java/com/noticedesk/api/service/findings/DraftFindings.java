@@ -35,7 +35,8 @@ public final class DraftFindings {
     public static final Set<String> RECHECKED_ON_EDIT = Set.of(
             "CHECK_ALL_SECTIONS_PRESENT", "CHECK_EVERY_ISSUE_ANSWERED", "CHECK_PARA_MAP_ANSWERED", "CHECK_FIGURE_CONSISTENCY",
             "CHECK_NO_UNRESOLVED_PLACEHOLDERS", "CHECK_MARKERS_LIST", "CHECK_PROCEEDING_CONSISTENT",
-            "CHECK_DEMAND_LINES_ANSWERED", "CHECK_OBJECTIONS_COVERED", "CHECK_NO_ANONYMISATION_TOKENS", "CHECK_AI_CITATIONS_VERIFIED",
+            "CHECK_DEMAND_LINES_ANSWERED", "CHECK_OBJECTIONS_COVERED", "CHECK_UNSURE_RESOLVED", "CHECK_NO_ANONYMISATION_TOKENS",
+            "CHECK_AI_CITATIONS_VERIFIED",
             "CHECK_TEMPLATE_CITATIONS_VERIFIED");
 
     public static String location(Integer sectionNum) {
@@ -91,6 +92,28 @@ public final class DraftFindings {
                             + paras + ") is not answered: the system did not identify it as an issue, so no reply was drafted for it."
                             + " A CA must add the reply at the marked gap in Section 04 (issue #" + ob.get("issue_no") + ")"
                             + (lines.isEmpty() ? "." : "; the notice's demand clauses propose for it: " + join(lines) + "."), 4, ob));
+                }
+            }
+            case "CHECK_UNSURE_RESOLVED" -> {
+                for (Object o : list(d.get("unsure"))) {
+                    Map<String, Object> u = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                    List<String> cands = new ArrayList<>();
+                    for (Object cand : list(u.get("candidates"))) {
+                        Map<String, Object> cm = cand instanceof Map<?, ?> cmap ? (Map<String, Object>) cmap : Map.of();
+                        String t = String.valueOf(cm.get("card_id"));
+                        if (cm.get("title") != null && !cm.get("title").toString().isBlank()) t += " (" + cm.get("title") + ")";
+                        if (cm.get("ready_draft_not_valid") != null) t += " [ready draft not valid: " + cm.get("ready_draft_not_valid") + "]";
+                        cands.add(t);
+                    }
+                    List<?> facts = list(u.get("deciding_facts"));
+                    String ids = cands.size() <= 1 ? String.join("", cands)
+                            : String.join(", ", cands.subList(0, cands.size() - 1)) + " and " + cands.get(cands.size() - 1);
+                    out.add(f(name + "#issue-" + u.get("issue_no"), name, severity, "Issue #" + u.get("issue_no") + " needs a CA's choice:"
+                            + " the system could not decide between " + ids + ", because the notice does not state the fact that"
+                            + " decides between them, so no reply was drafted for it. To decide: " + (facts.isEmpty()
+                            ? "compare each candidate's decisive facts with the client's file" : join(facts)) + ". Choose the"
+                            + " entry (POST /v1/drafts/{id}/issues/" + u.get("issue_no") + "/choose) and write the reply at the marked"
+                            + " gap in Section 04.", 4, u));
                 }
             }
             case "CHECK_ISSUES_WITHOUT_OBJECTION" -> {
@@ -199,6 +222,17 @@ public final class DraftFindings {
                     "Issue " + name.substring(name.indexOf('#') + 1) + ": the system proposed entry "
                             + flagDetail(d.get("flag")) + ", which it was not shown; treated as no match. The issue was"
                             + " written without a ready draft: check the entry and the reply.", 4, d));
+            case "REDUCED_FROM_UNSURE" -> out.add(f(name, name, severity,
+                    "Issue " + name.substring(name.indexOf('#') + 1) + ": the system was unsure between two or more library entries,"
+                            + " but fewer than two could be used (" + flagDetail(d.get("flag")) + "). Check the entry and the reply"
+                            + " for this issue.", 4, d));
+            case "UNKNOWN_STATUS" -> out.add(f(name, name, severity,
+                    "Issue " + name.substring(name.indexOf('#') + 1) + ": the system answered a match status it is not allowed to"
+                            + " give (\"" + flagDetail(d.get("flag")) + "\"); it was read as unsure when it named two shown entries,"
+                            + " else as no match. Check the issue.", 4, d));
+            case "UNSURE_CANDIDATE_NOT_SHOWN" -> out.add(f(name, name, severity,
+                    "Issue " + name.substring(name.indexOf('#') + 1) + ": the system named entry " + flagDetail(d.get("flag"))
+                            + " as a candidate although it was not shown to it; the entry was dropped from the candidates.", 4, d));
             case "READY_DRAFT_NOT_VALID" -> {
                 String detail = flagDetail(d.get("flag"));
                 int colon = detail.indexOf(':');
