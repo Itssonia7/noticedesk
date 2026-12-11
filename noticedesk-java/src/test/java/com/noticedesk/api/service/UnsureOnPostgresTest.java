@@ -3,6 +3,7 @@ package com.noticedesk.api.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.noticedesk.api.agent.IssueMatchingAgent.UnsureCandidate;
 import com.noticedesk.api.controller.DraftController;
+import com.noticedesk.api.controller.IssueChoiceController;
 import com.noticedesk.api.exception.NotFoundException;
 import com.noticedesk.api.security.AuthClaims;
 import com.noticedesk.api.security.TenantContextHolder;
@@ -106,5 +107,40 @@ class UnsureOnPostgresTest {
         assertNull(issue.get("chosen_card_id"));
         TenantContextHolder.set(new AuthClaims(UUID.randomUUID().toString(), otherTenant.toString(), null));
         assertThrows(NotFoundException.class, () -> pg.tx.execute(s -> controller.getIssues(draftId)));
+    }
+
+    @Test
+    void aMemberChoosesACandidate_theRowRecordsWhoWhenAndTheNote_andAnotherFirmGets404() {
+        assertNull(pg.inTenant(tenant, () -> IssueMatchStore.saveInSavepoint(pg.jdbc, new ObjectMapper(), tenant, ids.get("notice"),
+                draftId, List.of(unsureRow()))));
+        UUID staff = pg.inTenant(tenant, () -> pg.jdbc.queryForObject(
+                "INSERT INTO users (tenant_id, name, role) VALUES (:t, 'Synthetic Article', 'staff') RETURNING user_id",
+                Map.of("t", tenant), UUID.class));
+        IssueChoiceController controller = new IssueChoiceController(pg.jdbc, new IssueChoiceService(pg.jdbc, new ObjectMapper()), null);
+
+        // another firm: 404, nothing changed
+        TenantContextHolder.set(new AuthClaims(UUID.randomUUID().toString(), otherTenant.toString(), null, "partner"));
+        assertThrows(NotFoundException.class, () -> pg.tx.execute(s -> controller.choose(draftId, 3,
+                new IssueChoiceController.ChooseRequest("NDK-921", null, "x"))));
+
+        TenantContextHolder.set(new AuthClaims(staff.toString(), tenant.toString(), null, "staff"));
+        Map<String, Object> out = pg.tx.execute(s -> controller.choose(draftId, 3,
+                new IssueChoiceController.ChooseRequest("NDK-921", null, "Agency's declaration on file: no forward charge option.")));
+        assertEquals("chosen", out.get("status"));
+        Map<String, Object> row = pg.inTenant(tenant, () -> IssueMatchStore.forDraft(pg.jdbc, tenant, draftId)).get(0);
+        assertEquals("chosen", row.get("status"));
+        assertEquals("NDK-921", row.get("chosen_card_id"));
+        assertEquals(staff, row.get("chosen_by"));
+        assertNotNull(row.get("chosen_at"));
+        assertEquals("Agency's declaration on file: no forward charge option.", row.get("chosen_note"));
+        assertTrue(row.get("candidates").toString().contains("NDK-922"));
+
+        // a card id that names no user of the firm is stored without a chooser rather than failing
+        TenantContextHolder.set(new AuthClaims(UUID.randomUUID().toString(), tenant.toString(), null, "staff"));
+        pg.tx.execute(s -> controller.choose(draftId, 3, new IssueChoiceController.ChooseRequest(null, true, "new issue")));
+        Map<String, Object> again = pg.inTenant(tenant, () -> IssueMatchStore.forDraft(pg.jdbc, tenant, draftId)).get(0);
+        assertEquals("chosen_new", again.get("status"));
+        assertNull(again.get("chosen_by"));
+        assertNull(again.get("chosen_card_id"));
     }
 }

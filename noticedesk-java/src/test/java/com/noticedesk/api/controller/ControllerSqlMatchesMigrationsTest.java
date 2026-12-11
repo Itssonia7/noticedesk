@@ -106,6 +106,19 @@ class ControllerSqlMatchesMigrationsTest {
     }
 
     @Test
+    void theIssueChoiceSqlNamesOnlyMigratedColumns() {
+        // phase A4: POST /v1/drafts/{id}/issues/{issue_no}/choose reads the draft and the issue row and records the choice (V43)
+        for (String sql : List.of(com.noticedesk.api.service.IssueChoiceService.DRAFT_SQL,
+                com.noticedesk.api.service.IssueChoiceService.ISSUE_SQL,
+                com.noticedesk.api.service.IssueChoiceService.USER_SQL,
+                com.noticedesk.api.service.IssueChoiceService.CHOOSE_SQL)) {
+            assertEquals(List.of(), schema.check(sql), sql);
+        }
+        assertTrue(schema.check(com.noticedesk.api.service.IssueChoiceService.CHOOSE_SQL.replace("chosen_note", "choice_note"))
+                .contains("unknown column issue_matches.choice_note (UPDATE SET)"));
+    }
+
+    @Test
     void theMatchingLogSqlNamesOnlyMigratedColumns() {
         // V42 (phase A3): one matching log per draft run
         for (String c : List.of("log_id", "tenant_id", "notice_id", "draft_id", "shortlist", "calls", "issues", "summary", "cost_inr",
@@ -161,6 +174,8 @@ class ControllerSqlMatchesMigrationsTest {
             "SearchController.java", "SessionController.java", "TriageController.java",
             // the issue_matches insert and the GET /v1/drafts/{id}/issues read (V23 + V37)
             "../service/IssueMatchStore.java", "../service/V7DraftingPipelineService.java",
+            // the unsure-issue choice (V43)
+            "../service/IssueChoiceService.java",
             // the citation library (V38)
             "../service/citations/JdbcLibraryCitationStore.java"})
     void controllerSqlNamesOnlyMigratedColumns(String file) throws Exception {
