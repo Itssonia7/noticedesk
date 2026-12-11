@@ -19,7 +19,9 @@ public final class IssueFlags {
             StageResolver.ISSUE_FLAG_STAGE_MISMATCH, "warn",
             "defect_added_by_code", "info",
             "defect_confirmed_by_code", "info",
-            "defect_disputed_by_code", "warn");
+            "defect_disputed_by_code", "warn",
+            // the matcher chose a card it was not shown in that call: treated as no match (warning per issue)
+            com.noticedesk.api.agent.IssueMatchingAgent.FLAG_CARD_NOT_SHOWN, "warn");
 
     private static final Set<String> SEVERITIES = Set.of("block", "warn", "info");
 

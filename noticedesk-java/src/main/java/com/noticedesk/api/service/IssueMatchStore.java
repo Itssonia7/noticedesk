@@ -27,11 +27,12 @@ public final class IssueMatchStore {
     public static final String INSERT_SQL = """
             INSERT INTO issue_matches (
                 tenant_id, notice_id, draft_id, issue_no, kind, status, card_ids, alternate_card_ids, notice_paras,
-                facts, why, not_this_if, facts_to_confirm, flags, writer
+                facts, why, not_this_if, facts_to_confirm, flags, writer, rejected_card_id
             ) VALUES (
                 CAST(:tid AS UUID), CAST(:nid AS UUID), CAST(:did AS UUID), :issueNo, :kind, :status,
                 CAST(:cardIds AS JSONB), CAST(:altIds AS JSONB), CAST(:paras AS JSONB),
-                CAST(:facts AS JSONB), :why, CAST(:notThisIf AS JSONB), CAST(:toConfirm AS JSONB), CAST(:flags AS JSONB), :writer
+                CAST(:facts AS JSONB), :why, CAST(:notThisIf AS JSONB), CAST(:toConfirm AS JSONB), CAST(:flags AS JSONB), :writer,
+                :rejectedCardId
             )
             """;
 
@@ -39,7 +40,8 @@ public final class IssueMatchStore {
             SELECT im.match_id, im.issue_no, im.kind, im.status, im.card_ids::text AS card_ids,
                    im.alternate_card_ids::text AS alternate_card_ids, im.notice_paras::text AS notice_paras, im.why,
                    im.not_this_if::text AS not_this_if, im.facts_to_confirm::text AS facts_to_confirm,
-                   im.flags::text AS flags, im.facts::text AS facts, im.writer, im.notice_id, im.draft_id, im.created_at
+                   im.flags::text AS flags, im.facts::text AS facts, im.writer, im.rejected_card_id,
+                   im.notice_id, im.draft_id, im.created_at
             FROM issue_matches im
             WHERE im.draft_id = :did AND im.tenant_id = CAST(:tid AS uuid)
             ORDER BY im.issue_no
@@ -70,6 +72,7 @@ public final class IssueMatchStore {
             }
             p.put("why", r.why() != null ? r.why() : "");
             p.put("writer", r.writer());
+            p.put("rejectedCardId", r.rejectedCardId());
             jdbc.update(INSERT_SQL, p);
         }
     }

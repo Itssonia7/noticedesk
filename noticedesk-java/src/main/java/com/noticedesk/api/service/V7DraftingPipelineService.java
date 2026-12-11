@@ -419,6 +419,7 @@ public class V7DraftingPipelineService {
 
         // the shortlist the matcher saw: flag and partner note (an unmatched ground goes to the writer path as it is)
         recordShortlist(matchingResult, notes, stageFlags, stageFlagDetails);
+        recordCardsNotShown(matchingResult, notes);
 
         // ---- Stage 1a-: header facts by code (taxpayer GSTIN, state, financial year, authority kind)
         HeaderFacts headerFacts = applyHeaderFacts(matchingResult, input, fullOcrText, noticeId, notes, stageFlags, stageFlagDetails);
@@ -961,6 +962,21 @@ public class V7DraftingPipelineService {
         if (first.aiParseFallback()) {
             flags.add(FLAG_SHORTLIST_AI_PARSE_FALLBACK);
             notes.add("The shortlist's AI title pass answer was not clean JSON; the card ids found in it were used.");
+        }
+    }
+
+    /**
+     * One partner note line per issue whose chosen card was not in the list the matcher was shown in that call
+     * ({@link IssueMatchingAgent#FLAG_CARD_NOT_SHOWN}): the issue was treated as no match. The issue flag itself becomes a
+     * warning finding ({@code CARD_NOT_SHOWN#n}).
+     */
+    public static void recordCardsNotShown(MatchingResult mr, List<String> notes) {
+        if (mr == null || mr.issues() == null) return;
+        for (MatchedIssue i : mr.issues()) {
+            String id = IssueMatchingAgent.rejectedCardId(i.flags());
+            if (id == null) continue;
+            notes.add("Issue #" + i.issueNo() + ": the system proposed entry " + HtmlSanitizer.sanitize(id)
+                    + ", which it was not shown; treated as no match (written without a ready draft).");
         }
     }
 

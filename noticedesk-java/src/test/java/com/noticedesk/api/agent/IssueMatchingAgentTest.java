@@ -200,7 +200,9 @@ class IssueMatchingAgentTest {
         IssueMatchingAgent.MatchedIssue issue = result.issues().get(0);
         assertEquals("none", issue.status());
         assertTrue(issue.cardIds().isEmpty());
-        assertEquals(List.of(IssueMatchingAgent.FLAG_UNKNOWN_CARD_ID), issue.flags());
+        // phase A3: an id the call did not show (here: not in the catalogue at all) is also recorded as rejected
+        assertEquals(List.of(IssueMatchingAgent.FLAG_UNKNOWN_CARD_ID, IssueMatchingAgent.FLAG_CARD_NOT_SHOWN + ": NDK-999"), issue.flags());
+        assertEquals("NDK-999", IssueMatchingAgent.rejectedCardId(issue.flags()));
         assertEquals(List.of("NDK-007"), issue.alternateCardIds());
     }
 
@@ -314,7 +316,8 @@ class IssueMatchingAgentTest {
         IssueMatchingAgent.MatchedIssue unknown = result.issues().get(1);
         assertEquals("none", unknown.status());
         assertTrue(unknown.isDefect());
-        assertEquals(List.of(IssueMatchingAgent.FLAG_UNKNOWN_CARD_ID, IssueMatchingAgent.FLAG_DEFECT_WITHOUT_CARD), unknown.flags());
+        assertEquals(List.of(IssueMatchingAgent.FLAG_UNKNOWN_CARD_ID, IssueMatchingAgent.FLAG_CARD_NOT_SHOWN + ": NDK-999",
+                IssueMatchingAgent.FLAG_DEFECT_WITHOUT_CARD), unknown.flags());
     }
 
     // ---------------------------------------------------------------- v3.2: client_facts_to_confirm and partial_on_client_fact

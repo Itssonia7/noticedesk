@@ -52,6 +52,11 @@ public record IssueMatchRecord(int issueNo, String kind, List<String> noticePara
                 why != null ? f.apply(why) : null, map(notThisIf, f), map(factsToConfirm, f), map(flags, f), mapValue(facts, f), writer);
     }
 
+    /** The card the matcher chose but was not shown (flag {@code card_not_shown}), or null. */
+    public String rejectedCardId() {
+        return com.noticedesk.api.agent.IssueMatchingAgent.rejectedCardId(flags);
+    }
+
     /** Every text of the record, for the placeholder check before storing. */
     public List<String> texts() {
         List<String> out = new ArrayList<>();

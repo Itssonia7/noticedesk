@@ -338,6 +338,33 @@ public class IssueMatchingAgent {
 
     /** Issue flag: the primary card id is not in the active catalogue (the issue is downgraded to {@code none}). */
     public static final String FLAG_UNKNOWN_CARD_ID = "unknown_card_id";
+    /**
+     * Issue flag ("card_not_shown: NDK-xxx"): the matcher chose a primary card that was not in the shortlist sent in that
+     * call (or, with the shortlist off, not in the catalogue). The issue is downgraded to {@code none} and the rejected id
+     * is kept after the colon (stored in issue_matches.rejected_card_id). No retry call is made.
+     */
+    public static final String FLAG_CARD_NOT_SHOWN = "card_not_shown";
+
+    /**
+     * The card ids the matching call showed the model: the shortlist's full cards and its titles-only siblings (the
+     * prompt names those by title and allows them as alternates), or the whole catalogue when no shortlist narrower than
+     * the catalogue was rendered (shortlist off, or level full).
+     */
+    static Set<String> shownCardIds(CardShortlister.Shortlist shortlist, Set<String> catalogueIds) {
+        if (shortlist == null || shortlist.isFull()) return catalogueIds;
+        Set<String> shown = new HashSet<>(shortlist.cardIds());
+        shown.addAll(shortlist.titlesOnlyIds());
+        return shown;
+    }
+
+    /** The card id a {@link #FLAG_CARD_NOT_SHOWN} issue flag names, or null when the flag list has none. */
+    public static String rejectedCardId(List<String> flags) {
+        for (String f : flags != null ? flags : List.<String>of()) {
+            if (f != null && f.startsWith(FLAG_CARD_NOT_SHOWN + ":")) return f.substring(FLAG_CARD_NOT_SHOWN.length() + 1).trim();
+        }
+        return null;
+    }
+
     /** Issue flag: status full / partial returned without a primary card (prompt self-check 3). */
     public static final String FLAG_HEDGED = "hedged";
     /** Issue flag (informational): a visible-defect ground (kind {@code defect}) that no catalogue card covers (status {@code none}). */
@@ -481,6 +508,8 @@ public class IssueMatchingAgent {
         for (IssueCard card : cards) {
             validCardIds.add(card.cardId());
         }
+        // what this call showed the model: the shortlist (full cards and the titles-only siblings), else the catalogue
+        Set<String> shownCardIds = shownCardIds(shortlist, validCardIds);
 
         LlmProvider llm = llmFactory.getLlmForAgent("matching");
         // the stub provider answers with a canned result under its own (zero-priced) model name
@@ -648,15 +677,18 @@ public class IssueMatchingAgent {
 
                     List<String> issueFlags = new ArrayList<>();
 
-                    // Unknown primary card -> the issue becomes "none" + flag unknown_card_id (as before)
+                    // A primary card the call did not show -> the issue becomes "none" + flag card_not_shown (with the
+                    // rejected id); one not in the catalogue at all also keeps the flag unknown_card_id (as before)
                     List<String> primary = new ArrayList<>();
                     if (choice.primary() != null) {
-                        if (validCardIds.contains(choice.primary())) {
+                        if (shownCardIds.contains(choice.primary())) {
                             primary.add(choice.primary());
                         } else {
-                            log.warn("Issue #{}: Unknown card_id '{}' returned by LLM. Downgrading issue to 'none'.", issueNo, choice.primary());
+                            log.warn("Issue #{}: card_id '{}' returned by the matcher was not shown to it{}; downgrading issue to 'none'.",
+                                    issueNo, choice.primary(), validCardIds.contains(choice.primary()) ? "" : " (not in the catalogue)");
                             status = "none";
-                            issueFlags.add(FLAG_UNKNOWN_CARD_ID);
+                            if (!validCardIds.contains(choice.primary())) issueFlags.add(FLAG_UNKNOWN_CARD_ID);
+                            issueFlags.add(FLAG_CARD_NOT_SHOWN + ": " + choice.primary());
                         }
                     }
 
@@ -671,8 +703,9 @@ public class IssueMatchingAgent {
                     List<String> alternates = new ArrayList<>();
                     for (String alt : choice.alternates()) {
                         if (alternates.size() >= MAX_ALTERNATES) break;
-                        if (!validCardIds.contains(alt)) {
-                            log.info("Issue #{}: unknown alternate card_id '{}' dropped", issueNo, alt);
+                        if (!shownCardIds.contains(alt)) {
+                            log.info("Issue #{}: alternate card_id '{}' dropped (not shown to the matcher in this call{})", issueNo, alt,
+                                    validCardIds.contains(alt) ? "" : "; not in the catalogue");
                         } else if (!alt.equals(choice.primary()) && !alternates.contains(alt)) {
                             alternates.add(alt);
                         }

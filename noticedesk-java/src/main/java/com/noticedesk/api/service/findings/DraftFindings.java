@@ -166,6 +166,10 @@ public final class DraftFindings {
             case "STAGE_MISMATCH" -> out.add(f(name, name, severity,
                     "Issue " + name.substring(name.indexOf('#') + 1) + ": the matched card belongs to another stage of proceedings"
                             + " than the notice (" + d.getOrDefault("detail", d.getOrDefault("flag", "")) + ").", 4, d));
+            case "CARD_NOT_SHOWN" -> out.add(f(name, name, severity,
+                    "Issue " + name.substring(name.indexOf('#') + 1) + ": the system proposed entry "
+                            + flagDetail(d.get("flag")) + ", which it was not shown; treated as no match. The issue was"
+                            + " written without a ready draft: check the entry and the reply.", 4, d));
             case "FLAG_STAGE_TEMPLATE_MISSING" -> out.add(f(name, name, severity,
                     "No prayer / filing checklist template exists for this notice's stage; Sections 12 and 15 hold a placeholder.",
                     12, d));
@@ -246,6 +250,14 @@ public final class DraftFindings {
 
     private static String lower(Object o) {
         return o == null ? "an amount" : o.toString().toLowerCase(Locale.ROOT);
+    }
+
+    /** The text after the name of an issue flag ("card_not_shown: NDK-101" -> "NDK-101"); "?" when there is none. */
+    static String flagDetail(Object flag) {
+        String s = flag != null ? flag.toString() : "";
+        int colon = s.indexOf(':');
+        String d = colon >= 0 ? s.substring(colon + 1).trim() : "";
+        return d.isEmpty() ? "?" : d;
     }
 
     private static Object blankAs(Object o, String alt) {
