@@ -104,6 +104,9 @@ public final class DraftFindings {
                         + " the notice: " + String.join("; ", items) + ". The system may have split an objection or found one the layout"
                         + " reader missed; check these issues against the notice.", 4, d));
             }
+            case "CHECK_MATCHING_LOG" -> out.add(f(name, name, severity, "The matching log of this draft (the shortlist shown to the"
+                    + " system, the cost of the matching step and the rank of each chosen entry) was " + d.getOrDefault("reason", "not recorded")
+                    + ". The draft itself is complete; only the measurement of the matching step is missing.", 13, d));
             case "CHECK_OBJECTIONS_COUNTED" -> out.add(f(name, name, severity, "The notice's objections could not be counted by code"
                     + " for this layout; the issue list is the system's reading only. Check the reply answers every objection of the"
                     + " notice.", 4, d));

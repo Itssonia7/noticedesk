@@ -66,6 +66,38 @@ public class ApiUsageLogService {
         return promptCache;
     }
 
+    /** Calls logged on the current thread while a {@link Capture} is open (null when none is). */
+    private final ThreadLocal<List<UsageCall>> capture = new ThreadLocal<>();
+
+    /**
+     * The calls logged through {@link #logCall} on THIS thread until {@link #close()} (the process-wide listeners would mix
+     * the calls of drafts running at the same time). Used by the matching step to measure what its calls cost.
+     */
+    public final class Capture implements AutoCloseable {
+        private final List<UsageCall> calls;
+
+        private Capture(List<UsageCall> calls) {
+            this.calls = calls;
+        }
+
+        /** The calls captured so far, in order. */
+        public List<UsageCall> calls() {
+            return List.copyOf(calls);
+        }
+
+        @Override
+        public void close() {
+            if (capture.get() == calls) capture.remove();
+        }
+    }
+
+    /** Starts capturing the calls logged on this thread (a capture already open on the thread is replaced). */
+    public Capture startCapture() {
+        List<UsageCall> calls = new java.util.ArrayList<>();
+        capture.set(calls);
+        return new Capture(calls);
+    }
+
     /** Registers a listener told about every call logged through {@link #logCall}. Used by eval/live runners. */
     public void addCallListener(Consumer<UsageCall> listener) {
         callListeners.add(listener);
@@ -124,6 +156,8 @@ public class ApiUsageLogService {
         }
         UsageCall call = new UsageCall(step, attempt, provider, model, response.stopReason(), response.failureReason(),
                 in, cRead, cWrite, out, usd, inr);
+        List<UsageCall> captured = capture.get();
+        if (captured != null) captured.add(call);
         for (Consumer<UsageCall> l : callListeners) {
             try {
                 l.accept(call);

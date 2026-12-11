@@ -422,6 +422,10 @@ public class V7DraftingPipelineService {
         // the shortlist the matcher saw: flag and partner note (an unmatched ground goes to the writer path as it is)
         recordShortlist(matchingResult, notes, stageFlags, stageFlagDetails);
         recordCardsNotShown(matchingResult, notes);
+        // Guardrail 4: the shortlist as shown, what the title pass and matching call cost, the rank of each chosen card;
+        // building it never fails the draft (a warning instead)
+        List<DraftCheckResult> matchingLogWarnings = new ArrayList<>();
+        Map<String, Object> matchingLog = buildMatchingLogSafely(matchingResult, noticeId, notes, matchingLogWarnings);
 
         // ---- Stage 1a-: header facts by code (taxpayer GSTIN, state, financial year, authority kind)
         HeaderFacts headerFacts = applyHeaderFacts(matchingResult, input, fullOcrText, noticeId, notes, stageFlags, stageFlagDetails);
@@ -751,6 +755,7 @@ public class V7DraftingPipelineService {
         DraftCheckResult objectionCheck = draftCheckService.objectionCoverageCheck(assemblyResult.sections(), objections.uncovered());
         if (!objections.uncovered().isEmpty()) checkResults.add(objectionCheck);
         checkResults.addAll(objections.warnings());
+        checkResults.addAll(matchingLogWarnings);
         checkResults.add(draftCheckService.demandCoverageCheck(assemblyResult.sections(), fullOcrText,
                 DraftCheckService.lineKeysOf(objectionCheck)));
         // the ready drafts used whose validity (period / section / stage) is not recorded: one grouped warning
@@ -798,7 +803,8 @@ public class V7DraftingPipelineService {
                 checkResults,
                 aiRecords,
                 withObjections(checkContext(draftSection, draftStage, matchingResult, citationReport.contextEntries()), objections),
-                withUncovered(issueMatchRecords(issues, writers), objections)
+                withUncovered(issueMatchRecords(issues, writers), objections),
+                matchingLog
         );
     }
 
@@ -1406,6 +1412,177 @@ public class V7DraftingPipelineService {
                     sc.mismatches().stream().map(m -> m.cardId() + ": " + m.inputStage() + " vs " + m.cardStage()).toList()));
         }
         return sc.issues();
+    }
+
+    /** Check name of the warning raised when the matching log could not be built or stored (the draft is complete). */
+    public static final String CHECK_MATCHING_LOG = "CHECK_MATCHING_LOG";
+
+    /** {@link #buildMatchingLog}, a failure turned into a warning check and a log line (it never fails the draft). */
+    Map<String, Object> buildMatchingLogSafely(MatchingResult mr, UUID noticeId, List<String> notes, List<DraftCheckResult> warnings) {
+        try {
+            if (mr == null || mr.telemetry() == null) throw new IllegalStateException("the matching step returned no measurements");
+            List<String> lines = new ArrayList<>();
+            Map<String, Object> log = buildMatchingLog(mr, lines);
+            notes.addAll(lines);
+            return log;
+        } catch (RuntimeException e) {
+            log.warn("Notice {}: matching log not built ({}); the draft continues", noticeId, e.toString());
+            warnings.add(matchingLogWarning("not built: " + e.getMessage()));
+            return null;
+        }
+    }
+
+    /** The warning check for a matching log that could not be built or stored. */
+    public static DraftCheckResult matchingLogWarning(String reason) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        d.put("flag", "warn:matching_log");
+        d.put("reason", reason != null ? reason : "not recorded");
+        return new DraftCheckResult(CHECK_MATCHING_LOG, "warn", false, d);
+    }
+
+    /**
+     * Guardrail 4 (phase A3). The matching log of the run (ids, numbers and settings only; no prompt text, no notice text):
+     * <ul>
+     *   <li>{@code shortlist}: what the matcher was shown (the shortlist, or "catalogue" when the shortlist was off or at
+     *       level full) with, per card, its rank by label score (1 = highest; ties keep the shortlist order), the score,
+     *       whether it was shown in full or by title only, and whether the title pass kept it (named it as the labels
+     *       did), added it (named it, the labels did not) or did not name it; and the cutoff settings in force;</li>
+     *   <li>{@code calls}: the title pass and the matching call ({@link MatchingTelemetry.CallLog#toMap()});</li>
+     *   <li>{@code issues}: per issue as the matcher returned it, the rank and score of its chosen card and of each
+     *       alternate, and whether the chosen card was the top-scored one (its score is the highest on the list, and above
+     *       zero);</li>
+     *   <li>{@code summary}: the cost split and "chosen entry was the top-scored one for X of Y matched issues".</li>
+     * </ul>
+     * {@code noteLines} receives the two partner note lines.
+     */
+    static Map<String, Object> buildMatchingLog(MatchingResult mr, List<String> noteLines) {
+        com.noticedesk.api.service.matching.MatchingTelemetry t = mr.telemetry();
+        CardShortlister.Shortlist sl = mr.shortlist();
+        Map<String, Object> shortlist = new LinkedHashMap<>();
+        Map<String, Integer> rank = new LinkedHashMap<>();
+        Map<String, Double> score = t.labelScores();
+        double top = 0;
+        if (sl != null && !sl.isFull()) {
+            List<IssueCard> shown = new ArrayList<>(sl.cards());
+            shown.addAll(sl.titlesOnly());
+            List<IssueCard> byScore = new ArrayList<>(shown);
+            byScore.sort((a, b) -> Double.compare(score.getOrDefault(b.cardId(), 0.0), score.getOrDefault(a.cardId(), 0.0)));
+            for (IssueCard c : byScore) rank.putIfAbsent(c.cardId(), rank.size() + 1);
+            for (double v : score.values()) top = Math.max(top, v);
+            Set<String> titlesOnly = new HashSet<>(sl.titlesOnlyIds());
+            List<Map<String, Object>> cards = new ArrayList<>();
+            for (IssueCard c : shown) {
+                String id = c.cardId();
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("card_id", id);
+                m.put("rank", rank.get(id));
+                m.put("label_score", round(score.getOrDefault(id, 0.0)));
+                m.put("shown", titlesOnly.contains(id) ? "title_only" : "full");
+                boolean label = sl.labelPicks().contains(id);
+                boolean ai = sl.aiPicks().contains(id);
+                m.put("label_pick", label);
+                m.put("title_pass", !CardShortlister.AI_USED.equals(sl.aiStatus()) ? "title pass " + sl.aiStatus()
+                        : ai && label ? "kept" : ai ? "added" : "not named");
+                if (!label && !ai) {
+                    m.put("added_as", titlesOnly.contains(id) ? "sibling named by a shown card" : sl.defectPicks().contains(id)
+                            ? "code defect check card" : sl.absencePicks().contains(id) ? "absence card"
+                            : CardShortlister.LEVEL_STAGE.equals(sl.level()) ? "stage pool (floor)" : "sibling of a title-pass card");
+                }
+                cards.add(m);
+            }
+            shortlist.put("shown", "shortlist");
+            shortlist.put("level", sl.level());
+            shortlist.put("size", sl.size());
+            shortlist.put("titles_only", sl.titlesOnly().size());
+            shortlist.put("catalogue_size", sl.catalogueSize());
+            shortlist.put("ai_status", sl.aiStatus());
+            shortlist.put("cards", cards);
+        } else {
+            shortlist.put("shown", "catalogue");
+            shortlist.put("level", sl != null ? sl.level() : "off");
+            shortlist.put("catalogue_size", sl != null ? sl.catalogueSize() : null);
+            shortlist.put("note", "the whole catalogue was shown; cards are not ranked");
+        }
+        shortlist.put("cutoffs", t.cutoffs());
+
+        Map<String, Object> calls = new LinkedHashMap<>();
+        calls.put("title_pass", t.titlePass() != null ? t.titlePass().toMap() : null);
+        calls.put("matching", t.matching() != null ? t.matching().toMap() : null);
+
+        List<Map<String, Object>> issues = new ArrayList<>();
+        int matched = 0;
+        int topChosen = 0;
+        for (MatchedIssue i : mr.issues() != null ? mr.issues() : List.<MatchedIssue>of()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("issue_no", i.issueNo());
+            m.put("status", i.status());
+            String chosen = i.primaryCardId();
+            m.put("chosen", chosen != null ? cardRank(chosen, rank, score) : null);
+            List<Map<String, Object>> alts = new ArrayList<>();
+            for (String a : i.alternateCardIds()) alts.add(cardRank(a, rank, score));
+            m.put("alternates", alts);
+            String rejected = IssueMatchingAgent.rejectedCardId(i.flags());
+            if (rejected != null) m.put("rejected_card_id", rejected);
+            Boolean isTop = null;
+            if (chosen != null && !rank.isEmpty()) {
+                matched++;
+                isTop = top > 0 && score.getOrDefault(chosen, 0.0) >= top - 1e-9;
+                if (isTop) topChosen++;
+            }
+            m.put("chosen_top_scored", isTop);
+            issues.add(m);
+        }
+
+        java.math.BigDecimal[] cost = sumCosts(t.titlePass(), t.matching());
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("cost_total_inr", cost != null ? cost[3] : null);
+        summary.put("cost_input_inr", cost != null ? cost[0] : null);
+        summary.put("cost_output_inr", cost != null ? cost[1] : null);
+        summary.put("cost_cache_inr", cost != null ? cost[2] : null);
+        summary.put("matched_issues", rank.isEmpty() ? null : matched);
+        summary.put("chosen_top_scored", rank.isEmpty() ? null : topChosen);
+        summary.put("reasoning_tokens", com.noticedesk.api.service.matching.MatchingTelemetry.REASONING_NOTE);
+
+        noteLines.add("Matching cost: " + (cost != null ? "Rs " + cost[3].toPlainString() + " (input Rs " + cost[0].toPlainString()
+                + ", output Rs " + cost[1].toPlainString() + ", cache Rs " + cost[2].toPlainString() + ")" : "not computable")
+                + "; title pass " + (t.titlePass() != null ? t.titlePass().costLine() : "not run") + "; matching call "
+                + (t.matching() != null ? t.matching().costLine() : "not recorded") + ". Reasoning tokens are not reported separately"
+                + " (included in the output tokens).");
+        noteLines.add(rank.isEmpty() ? "Chosen entry was the top-scored one: not measured (the whole catalogue was shown, no ranks)."
+                : "Chosen entry was the top-scored one for " + topChosen + " of " + matched + " matched issues.");
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("shortlist", shortlist);
+        out.put("calls", calls);
+        out.put("issues", issues);
+        out.put("summary", summary);
+        return out;
+    }
+
+    private static Map<String, Object> cardRank(String id, Map<String, Integer> rank, Map<String, Double> score) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("card_id", id);
+        m.put("rank", rank.get(id));
+        m.put("label_score", score.containsKey(id) ? round(score.get(id)) : null);
+        return m;
+    }
+
+    private static double round(double v) {
+        return Math.round(v * 10000.0) / 10000.0;
+    }
+
+    /** [input, output, cache, total] INR over the calls, or null when one of them could not be priced. */
+    private static java.math.BigDecimal[] sumCosts(com.noticedesk.api.service.matching.MatchingTelemetry.CallLog... logs) {
+        java.math.BigDecimal[] out = {java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO, java.math.BigDecimal.ZERO};
+        for (com.noticedesk.api.service.matching.MatchingTelemetry.CallLog l : logs) {
+            if (l == null) continue;
+            if (l.costTotalInr() == null) return null;
+            out[0] = out[0].add(l.costInputInr());
+            out[1] = out[1].add(l.costOutputInr());
+            out[2] = out[2].add(l.costCacheInr());
+            out[3] = out[3].add(l.costTotalInr());
+        }
+        return out;
     }
 
     /** Check context key: the objections of the notice no issue covered (re-checked when the text is edited). */

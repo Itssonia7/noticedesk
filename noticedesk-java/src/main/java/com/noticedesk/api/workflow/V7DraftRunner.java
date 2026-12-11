@@ -378,6 +378,9 @@ public class V7DraftRunner {
                 r.checkResults() != null ? r.checkResults() : List.of());
         com.noticedesk.api.model.matching.DraftCheckResult notSaved = storeIssueMatches(tenantId, noticeId, draftId, outcome);
         if (notSaved != null) checks.add(notSaved);
+        // the matching log (Guardrail 4), restored values only; a failure is a warning, never a failed draft
+        com.noticedesk.api.model.matching.DraftCheckResult logNotSaved = storeMatchingLog(tenantId, noticeId, draftId, outcome);
+        if (logNotSaved != null) checks.add(logNotSaved);
         draftCheckService.persistDraftFlags(tenantId, noticeId, draftId, checks);
         service.pipeline().persistAiIssueSections(tenantId, noticeId, draftId, r.aiIssueSections());
         for (VerifiedCitation vc : r.citations()) {
@@ -443,6 +446,28 @@ public class V7DraftRunner {
         d.put("issues", records.size());
         d.put("reason", reason);
         return new com.noticedesk.api.model.matching.DraftCheckResult(CHECK_ISSUE_MATCHES_NOT_SAVED, "warn", false, d);
+    }
+
+    /**
+     * Stores the run's matching log (restored) inside a savepoint of the store transaction. Null when stored, or when the
+     * pipeline built none (it has already raised its warning); else the warning check row. Never throws.
+     */
+    com.noticedesk.api.model.matching.DraftCheckResult storeMatchingLog(UUID tenantId, UUID noticeId, UUID draftId, DraftOutcome outcome) {
+        Map<String, Object> logMap = outcome.restored().matchingLog();
+        if (logMap == null || logMap.isEmpty()) return null;
+        String reason;
+        try {
+            AnonymisationMap map = outcome.notice() != null ? outcome.notice().map() : null;
+            String json = om.writeValueAsString(logMap);
+            reason = V7DraftPipelineService.carriesPlaceholder(json, map)
+                    ? "the log still carries an anonymisation placeholder after the real details were put back, and placeholders are never stored"
+                    : com.noticedesk.api.service.MatchingLogStore.saveInSavepoint(jdbc, om, tenantId, noticeId, draftId, logMap);
+        } catch (Exception e) {
+            reason = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+        }
+        if (reason == null) return null;
+        log.warn("v7_draft_matching_log_not_saved draft_id={} reason={}", draftId, reason);
+        return com.noticedesk.api.service.V7DraftingPipelineService.matchingLogWarning("not saved: " + reason);
     }
 
     /** Marks the row failed with the reason (in its own transaction) and returns the 422 the website shows. */

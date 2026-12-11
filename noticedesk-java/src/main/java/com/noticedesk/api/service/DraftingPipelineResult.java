@@ -23,10 +23,35 @@ public record DraftingPipelineResult(
         List<DraftCheckResult> checkResults,
         List<AiIssueSectionRecord> aiIssueSections,
         Map<String, Object> checkContext,
-        List<IssueMatchRecord> issueMatches
+        List<IssueMatchRecord> issueMatches,
+        Map<String, Object> matchingLog
 ) {
     public DraftingPipelineResult {
         if (issueMatches == null) issueMatches = List.of();
+    }
+
+    /**
+     * Without the matching log ({@code matchingLog}: the shortlist shown to the matcher with label scores and ranks, the
+     * title pass and matching call usage and cost, and the rank of each issue's chosen card; empty or null when none).
+     */
+    public DraftingPipelineResult(
+            GeneratedDraft draft,
+            List<VerifiedCitation> citations,
+            Map<String, Object> citationSummary,
+            int ragHitCount,
+            int diskCacheHitCount,
+            int opusCallCount,
+            int totalInputTokens,
+            int totalOutputTokens,
+            String stopReason,
+            List<SourceMapEntry> paragraphSourceMap,
+            List<DraftCheckResult> checkResults,
+            List<AiIssueSectionRecord> aiIssueSections,
+            Map<String, Object> checkContext,
+            List<IssueMatchRecord> issueMatches
+    ) {
+        this(draft, citations, citationSummary, ragHitCount, diskCacheHitCount, opusCallCount, totalInputTokens,
+                totalOutputTokens, stopReason, paragraphSourceMap, checkResults, aiIssueSections, checkContext, issueMatches, null);
     }
 
     /**

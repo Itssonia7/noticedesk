@@ -227,11 +227,27 @@ public class IssueMatchingAgent {
             int cacheWriteTokens,
             Map<String, DefectCheck> defectChecks,
             Map<String, String> paraStance,
-            CardShortlister.Shortlist shortlist
+            CardShortlister.Shortlist shortlist,
+            com.noticedesk.api.service.matching.MatchingTelemetry telemetry
     ) {
         public MatchingResult {
             if (defectChecks == null) defectChecks = Map.of();
             if (paraStance == null) paraStance = Map.of();
+        }
+
+        /** A result without the matching telemetry (results not made by the agent's call, tests). */
+        public MatchingResult(MatchedNoticeInfo notice, List<MatchedIssue> issues, Map<String, List<Integer>> paraMap,
+                              List<String> missingOrDoubtful, List<String> flags, String catalogueHash,
+                              int inputTokens, int outputTokens, int cacheReadTokens, int cacheWriteTokens,
+                              Map<String, DefectCheck> defectChecks, Map<String, String> paraStance, CardShortlister.Shortlist shortlist) {
+            this(notice, issues, paraMap, missingOrDoubtful, flags, catalogueHash, inputTokens, outputTokens,
+                    cacheReadTokens, cacheWriteTokens, defectChecks, paraStance, shortlist, null);
+        }
+
+        /** The same result with the matching step's measurements (Guardrail 4). */
+        public MatchingResult withTelemetry(com.noticedesk.api.service.matching.MatchingTelemetry newTelemetry) {
+            return new MatchingResult(notice, issues, paraMap, missingOrDoubtful, flags, catalogueHash, inputTokens,
+                    outputTokens, cacheReadTokens, cacheWriteTokens, defectChecks, paraStance, shortlist, newTelemetry);
         }
 
         /** A result without a shortlist record (the v3.5 shape). */
@@ -263,19 +279,19 @@ public class IssueMatchingAgent {
         /** The same result with other issues (the template variable step merges extracted values into the facts). */
         public MatchingResult withIssues(List<MatchedIssue> newIssues) {
             return new MatchingResult(notice, newIssues, paraMap, missingOrDoubtful, flags, catalogueHash, inputTokens,
-                    outputTokens, cacheReadTokens, cacheWriteTokens, defectChecks, paraStance, shortlist);
+                    outputTokens, cacheReadTokens, cacheWriteTokens, defectChecks, paraStance, shortlist, telemetry);
         }
 
         /** The same result with another notice block (header facts set by code after matching). */
         public MatchingResult withNotice(MatchedNoticeInfo newNotice) {
             return new MatchingResult(newNotice, issues, paraMap, missingOrDoubtful, flags, catalogueHash, inputTokens,
-                    outputTokens, cacheReadTokens, cacheWriteTokens, defectChecks, paraStance, shortlist);
+                    outputTokens, cacheReadTokens, cacheWriteTokens, defectChecks, paraStance, shortlist, telemetry);
         }
 
         /** The same result with other issues and paragraph map (the code defect merge renumbers the issues). */
         public MatchingResult withIssues(List<MatchedIssue> newIssues, Map<String, List<Integer>> newParaMap) {
             return new MatchingResult(notice, newIssues, newParaMap, missingOrDoubtful, flags, catalogueHash, inputTokens,
-                    outputTokens, cacheReadTokens, cacheWriteTokens, defectChecks, paraStance, shortlist);
+                    outputTokens, cacheReadTokens, cacheWriteTokens, defectChecks, paraStance, shortlist, telemetry);
         }
     }
 
@@ -476,6 +492,83 @@ public class IssueMatchingAgent {
      */
     public MatchingResult matchNoticeWithOcrText(String fullOcrText, String noticeType, UUID tenantId, UUID noticeId,
                                                  NoticeCallBudget budget) {
+        // the calls of this notice's title pass and matching call, logged on this thread (Guardrail 4: matching is measured)
+        ApiUsageLogService.Capture capture = null;
+        try {
+            capture = apiUsageLogService != null ? apiUsageLogService.startCapture() : null;
+        } catch (RuntimeException e) {
+            log.warn("matching usage capture not started: {}", e.getMessage());
+        }
+        Timings timings = new Timings();
+        try {
+            MatchingResult r = match(fullOcrText, noticeType, tenantId, noticeId, budget, timings);
+            return withTelemetry(r, capture, timings);
+        } finally {
+            if (capture != null) capture.close();
+        }
+    }
+
+    /** Durations and settings of this notice's calls, filled while matching (read for the telemetry). */
+    static final class Timings {
+        long titlePassMs;
+        boolean titlePassRan;
+        long matchingMs;
+        int matchingAttempts;
+        Integer matchingMaxTokens;
+        List<IssueCard> cards = List.of();
+        String text = "";
+    }
+
+    /**
+     * The result with its {@link com.noticedesk.api.service.matching.MatchingTelemetry}: the shortlist's label scores and
+     * cutoffs, and the title pass and matching call measured from the calls captured on this thread. Never fails the
+     * matching: on any error the result is returned without telemetry (the pipeline then records a warning).
+     */
+    private MatchingResult withTelemetry(MatchingResult r, ApiUsageLogService.Capture capture, Timings t) {
+        if (r == null) return null;
+        try {
+            List<ApiUsageLogService.UsageCall> calls = capture != null ? capture.calls() : List.of();
+            com.noticedesk.api.service.matching.MatchingTelemetry.CallLog title = null;
+            if (t.titlePassRan) {
+                String key = ShortlistTitleAgent.AGENT_KEY;
+                title = com.noticedesk.api.service.matching.MatchingTelemetry.CallLog.of(key, calls,
+                        shortlistTitleAgent != null ? shortlistTitleAgent.model() : null, null, 0,
+                        properties.maxTokensForAgent(key, false), properties.getLlm().effortForAgent(key), t.titlePassMs, apiUsageLogService);
+            }
+            String modelName = "stub".equalsIgnoreCase(properties.getLlm().providerForAgent("matching"))
+                    ? com.noticedesk.api.service.llm.StubLlmProvider.MODEL : properties.getLlm().getModelMatching();
+            com.noticedesk.api.service.matching.MatchingTelemetry.CallLog matching =
+                    com.noticedesk.api.service.matching.MatchingTelemetry.CallLog.of("matching", calls, modelName,
+                            new int[]{r.inputTokens(), r.outputTokens(), r.cacheReadTokens(), r.cacheWriteTokens()}, t.matchingAttempts,
+                            t.matchingMaxTokens, properties.getLlm().effortForAgent("matching"), t.matchingMs, apiUsageLogService);
+            Map<String, Double> scores = Map.of();
+            if (r.shortlist() != null) {
+                List<IssueCard> shown = new ArrayList<>(r.shortlist().cards());
+                shown.addAll(r.shortlist().titlesOnly());
+                scores = CardShortlister.scores(t.cards, shown, t.text);
+            }
+            Map<String, Object> cutoffs = new LinkedHashMap<>();
+            cutoffs.put("shortlist_enabled", shortlistEnabled());
+            cutoffs.put("ai_titles", shortlistAiEnabled());
+            cutoffs.put("ai_required", shortlistAiRequired());
+            CardShortlister.Options o = shortlistOptions();
+            cutoffs.put("relative_cutoff", o.relativeCutoff());
+            cutoffs.put("min_cards", o.minCards());
+            cutoffs.put("relative_cutoff_with_ai", o.relativeCutoffWithAi());
+            cutoffs.put("min_cards_with_ai", o.minCardsWithAi());
+            cutoffs.put("min_cards_floor", CardShortlister.MIN_CARDS);
+            if (properties.getMatching() != null && properties.getMatching().getShortlist() != null) {
+                cutoffs.put("title_max_cards", properties.getMatching().getShortlist().getTitleMaxCards());
+            }
+            return r.withTelemetry(new com.noticedesk.api.service.matching.MatchingTelemetry(title, matching, scores, cutoffs));
+        } catch (RuntimeException e) {
+            log.warn("matching telemetry not built: {}", e.toString());
+            return r;
+        }
+    }
+
+    private MatchingResult match(String fullOcrText, String noticeType, UUID tenantId, UUID noticeId, NoticeCallBudget budget,
+                                 Timings timings) {
         // approved learned-library entries are appended only with catalogue.include-learned=true
         List<IssueCard> cards = CatalogueService.withLearned(catalogueService.getActiveCards(), catalogueService.learnedCardsForMatching());
         String fullCatalogueText = catalogueService.renderCatalogueCompactText(cards);
@@ -487,7 +580,12 @@ public class IssueMatchingAgent {
         Set<String> titlesOnlyIds = Set.of();
         if (shortlistOn) {
             String text = fullOcrText != null ? fullOcrText : "";
+            long t0 = System.nanoTime();
+            timings.titlePassRan = shortlistAiEnabled() && shortlistTitleAgent != null && shortlistTitleAgent.available();
             shortlist = buildShortlist(cards, noticeType, text, noticeId, budget);
+            timings.titlePassMs = (System.nanoTime() - t0) / 1_000_000;
+            timings.cards = cards;
+            timings.text = text;
             if (!shortlist.isFull()) {
                 compactCatalogueText = catalogueService.renderShortlistText(shortlist.cards(), shortlist.titlesOnly());
                 titlesOnlyIds = new HashSet<>(shortlist.titlesOnlyIds());
@@ -540,6 +638,8 @@ public class IssueMatchingAgent {
         JsonNode jsonNode = null;
         String validationError = null;
 
+        long matchStart = System.nanoTime();
+        try {
         for (int attempt = 1; attempt <= 2; attempt++) {
             String activeUserPrompt = userPrompt;
             if (attempt == 2 && validationError != null && !raiseCap) {
@@ -547,6 +647,7 @@ public class IssueMatchingAgent {
                         + validationError + ". Ensure you output STRICT JSON with all required fields.";
             }
             int maxTokens = properties.getLlm().maxTokensForAgent("matching", raiseCap);
+            timings.matchingMaxTokens = maxTokens;
             jsonNode = null;
 
             // hard cap: worst case of exactly this call (prompt and max_tokens as sent) must fit the budget;
@@ -560,6 +661,7 @@ public class IssueMatchingAgent {
                         totalCacheReadTokens, totalCacheWriteTokens);
             }
 
+            timings.matchingAttempts = attempt;
             try {
                 response = llm.generateWithEffort(systemPrompt, activeUserPrompt, modelName, maxTokens, effort, true);
             } catch (LlmFatalException e) {
@@ -630,6 +732,9 @@ public class IssueMatchingAgent {
             }
             validationError = "JSON missing required 'notice' or 'issues' keys";
             outcome(attempt, false, "invalid_output");
+        }
+        } finally {
+            timings.matchingMs = (System.nanoTime() - matchStart) / 1_000_000;
         }
 
         if (jsonNode == null || validationError != null) {

@@ -102,6 +102,19 @@ class ControllerSqlMatchesMigrationsTest {
     }
 
     @Test
+    void theMatchingLogSqlNamesOnlyMigratedColumns() {
+        // V42 (phase A3): one matching log per draft run
+        for (String c : List.of("log_id", "tenant_id", "notice_id", "draft_id", "shortlist", "calls", "issues", "summary", "cost_inr",
+                "created_at")) {
+            assertTrue(schema.hasColumn("matching_logs", c), "matching_logs." + c);
+        }
+        assertEquals(List.of(), schema.check(com.noticedesk.api.service.MatchingLogStore.INSERT_SQL));
+        assertEquals(List.of(), schema.check(com.noticedesk.api.service.MatchingLogStore.SELECT_FOR_DRAFT_SQL));
+        assertTrue(schema.check(com.noticedesk.api.service.MatchingLogStore.INSERT_SQL.replace("summary", "summaries"))
+                .contains("unknown column matching_logs.summaries (INSERT)"));
+    }
+
+    @Test
     void theLibraryCitationSqlNamesOnlyMigratedColumns() {
         // V38: one verification record per distinct template citation (global catalogue, no tenant_id)
         for (String c : List.of("citation_id", "template_id", "template_version", "card_id", "citation_text", "normalised_key",
