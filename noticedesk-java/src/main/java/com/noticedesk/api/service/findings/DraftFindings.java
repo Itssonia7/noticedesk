@@ -35,7 +35,7 @@ public final class DraftFindings {
     public static final Set<String> RECHECKED_ON_EDIT = Set.of(
             "CHECK_ALL_SECTIONS_PRESENT", "CHECK_EVERY_ISSUE_ANSWERED", "CHECK_PARA_MAP_ANSWERED", "CHECK_FIGURE_CONSISTENCY",
             "CHECK_NO_UNRESOLVED_PLACEHOLDERS", "CHECK_MARKERS_LIST", "CHECK_PROCEEDING_CONSISTENT",
-            "CHECK_DEMAND_LINES_ANSWERED", "CHECK_NO_ANONYMISATION_TOKENS", "CHECK_AI_CITATIONS_VERIFIED",
+            "CHECK_DEMAND_LINES_ANSWERED", "CHECK_OBJECTIONS_COVERED", "CHECK_NO_ANONYMISATION_TOKENS", "CHECK_AI_CITATIONS_VERIFIED",
             "CHECK_TEMPLATE_CITATIONS_VERIFIED");
 
     public static String location(Integer sectionNum) {
@@ -81,6 +81,32 @@ public final class DraftFindings {
                             + " amount or deals with it. Notice text: \"" + l.get("notice_text") + "\"", 4, l));
                 }
             }
+            case "CHECK_OBJECTIONS_COVERED" -> {
+                for (Object o : list(d.get("uncovered"))) {
+                    Map<String, Object> ob = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                    String paras = ob.get("paras_text") != null && !ob.get("paras_text").toString().isBlank() ? ", " + ob.get("paras_text") : "";
+                    String title = ob.get("title") != null && !ob.get("title").toString().isBlank() ? " \"" + ob.get("title") + "\"" : "";
+                    List<?> lines = list(ob.get("demand_lines"));
+                    out.add(f(name + "#" + ob.get("key"), name, severity, ob.get("label") + " of the notice" + title + " (" + ob.get("amounts_text")
+                            + paras + ") is not answered: the system did not identify it as an issue, so no reply was drafted for it."
+                            + " A CA must add the reply at the marked gap in Section 04 (issue #" + ob.get("issue_no") + ")"
+                            + (lines.isEmpty() ? "." : "; the notice's demand clauses propose for it: " + join(lines) + "."), 4, ob));
+                }
+            }
+            case "CHECK_ISSUES_WITHOUT_OBJECTION" -> {
+                List<String> items = new ArrayList<>();
+                for (Object o : list(d.get("issues"))) {
+                    Map<String, Object> im = o instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+                    items.add("issue #" + im.get("issue_no") + " (notice paragraphs " + join(im.get("notice_paras"))
+                            + (im.get("amount") != null ? ", amount " + im.get("amount") : "") + ")");
+                }
+                out.add(f(name, name, severity, items.size() + " issue(s) the system identified map to no objection the code found in"
+                        + " the notice: " + String.join("; ", items) + ". The system may have split an objection or found one the layout"
+                        + " reader missed; check these issues against the notice.", 4, d));
+            }
+            case "CHECK_OBJECTIONS_COUNTED" -> out.add(f(name, name, severity, "The notice's objections could not be counted by code"
+                    + " for this layout; the issue list is the system's reading only. Check the reply answers every objection of the"
+                    + " notice.", 4, d));
             case "CHECK_AI_CITATIONS_VERIFIED" -> {
                 for (Object o : list(d.get("unverified"))) {
                     String label = String.valueOf(o);

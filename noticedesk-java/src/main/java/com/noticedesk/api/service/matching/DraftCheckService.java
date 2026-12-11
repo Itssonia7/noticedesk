@@ -442,7 +442,17 @@ public class DraftCheckService {
      * matcher listed. Passes when the notice text yields no demand line (nothing to compare; noted in the details).
      */
     public DraftCheckResult demandCoverageCheck(List<AssembledSection> sections, String noticeText) {
-        List<DemandTotals.DemandLine> lines = DemandTotals.demandLines(noticeText);
+        return demandCoverageCheck(sections, noticeText, Set.of());
+    }
+
+    /**
+     * As {@link #demandCoverageCheck(List, String)}, leaving out the demand lines whose key is in {@code reportedElsewhere}:
+     * the lines that belong to an objection of the notice no issue covers ({@link #objectionCoverageCheck}), which reports
+     * them once with the objection.
+     */
+    public DraftCheckResult demandCoverageCheck(List<AssembledSection> sections, String noticeText, Set<String> reportedElsewhere) {
+        List<DemandTotals.DemandLine> lines = new ArrayList<>(DemandTotals.demandLines(noticeText));
+        if (reportedElsewhere != null && !reportedElsewhere.isEmpty()) lines.removeIf(l -> reportedElsewhere.contains(l.key()));
         StringBuilder answering = new StringBuilder();
         for (AssembledSection s : sections != null ? sections : List.<AssembledSection>of()) {
             if (ANSWERING_SECTIONS.contains(s.num()) && s.bodyHtml() != null) {
@@ -464,6 +474,90 @@ public class DraftCheckService {
         details.put("demand_lines", lines.size());
         details.put("unanswered", unanswered);
         return new DraftCheckResult(CHECK_DEMAND_LINES_ANSWERED, "block", unanswered.isEmpty(), details);
+    }
+
+    /** Check name of {@link #objectionCoverageCheck} (blocking, one finding per uncovered objection). */
+    public static final String CHECK_OBJECTIONS_COVERED = "CHECK_OBJECTIONS_COVERED";
+    /** Check name of the grouped warning: matcher issues that map to no objection the code found. */
+    public static final String CHECK_ISSUES_WITHOUT_OBJECTION = "CHECK_ISSUES_WITHOUT_OBJECTION";
+    /** Check name of the warning: the notice's objections could not be counted by code for this layout. */
+    public static final String CHECK_OBJECTIONS_COUNTED = "CHECK_OBJECTIONS_COUNTED";
+
+    /** Keys of an uncovered objection entry (pipeline, check context, finding details). */
+    public static final String OBJ_KEY = "key";
+    public static final String OBJ_LABEL = "label";
+    public static final String OBJ_TITLE = "title";
+    public static final String OBJ_PARAS = "paras";
+    public static final String OBJ_AMOUNTS = "amounts";
+    public static final String OBJ_MARKER = "marker";
+    public static final String OBJ_LINE_KEYS = "demand_line_keys";
+
+    /**
+     * Guardrail 1 (blocking): every objection the code counted in the notice that no matched issue covers. At generation
+     * each such objection has a marked gap in Section 04 and fails. After a CA edit it still fails while its gap marker
+     * is in the text, or when the marker was removed without a reply: the answering sections (04 to 07) must then name
+     * the objection's label ("Objection 7"), state one of its amounts, or carry its heading. Details: the objections
+     * still open (each with key, label, title, paragraphs, amounts, issue number, marker and the demand lines it stands for).
+     */
+    @SuppressWarnings("unchecked")
+    public DraftCheckResult objectionCoverageCheck(List<AssembledSection> sections, List<Map<String, Object>> uncovered) {
+        StringBuilder raw = new StringBuilder();
+        StringBuilder answering = new StringBuilder();
+        for (AssembledSection s : sections != null ? sections : List.<AssembledSection>of()) {
+            if (s.bodyHtml() == null) continue;
+            raw.append(s.bodyHtml()).append('\n');
+            if (ANSWERING_SECTIONS.contains(s.num())) {
+                answering.append(s.bodyHtml().replaceAll("<!--.*?-->", " ").replaceAll("<[^>]+>", " ")
+                        .replaceAll("\\[\\[[^\\]]*\\]\\]", " ")).append('\n');
+            }
+        }
+        String text = answering.toString();
+        String norm = ObjectionCoverage.normalise(text);
+        List<Map<String, Object>> open = new ArrayList<>();
+        for (Map<String, Object> o : uncovered != null ? uncovered : List.<Map<String, Object>>of()) {
+            Object marker = o.get(OBJ_MARKER);
+            boolean markerLeft = marker != null && raw.indexOf(marker.toString()) >= 0;
+            if (markerLeft || !answered(text, norm, o)) open.add(o);
+        }
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("uncovered", open);
+        return new DraftCheckResult(CHECK_OBJECTIONS_COVERED, "block", open.isEmpty(), details);
+    }
+
+    /** True when the answering text names the objection's label, states one of its amounts, or carries its heading. */
+    private static boolean answered(String text, String norm, Map<String, Object> o) {
+        Object label = o.get(OBJ_LABEL);
+        if (label != null && !label.toString().isBlank()) {
+            String l = ObjectionCoverage.normalise(label.toString());
+            if (!l.isEmpty() && Pattern.compile("(?<![\\p{L}\\p{N}])" + Pattern.quote(l) + "(?![\\p{N}])").matcher(norm).find()) return true;
+        }
+        if (o.get(OBJ_AMOUNTS) instanceof List<?> amounts) {
+            for (Object a : amounts) {
+                java.math.BigDecimal v = NoticeHeaderFacts.parseAmount(a);
+                if (v != null && v.signum() > 0 && DemandTotals.mentionsAmount(text, v)) return true;
+            }
+        }
+        Object title = o.get(OBJ_TITLE);
+        if (title != null) {
+            String t = ObjectionCoverage.normalise(title.toString());
+            if (t.split(" ").length >= 3 && norm.contains(t)) return true;
+        }
+        return false;
+    }
+
+    /** The demand-line keys of the objections {@link #objectionCoverageCheck} still reports (left out of the demand-lines check). */
+    @SuppressWarnings("unchecked")
+    public static Set<String> lineKeysOf(DraftCheckResult objectionCheck) {
+        Set<String> out = new LinkedHashSet<>();
+        if (objectionCheck == null || objectionCheck.details() == null) return out;
+        if (objectionCheck.details().get("uncovered") instanceof List<?> l) {
+            for (Object o : l) {
+                if (o instanceof Map<?, ?> m && m.get(OBJ_LINE_KEYS) instanceof List<?> keys) {
+                    for (Object k : keys) if (k != null) out.add(k.toString());
+                }
+            }
+        }
+        return out;
     }
 
     /**

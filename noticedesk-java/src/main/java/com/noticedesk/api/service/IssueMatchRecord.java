@@ -10,7 +10,8 @@ import java.util.function.Function;
 
 /**
  * One issue of a draft run as stored in {@code issue_matches}: the issue number, its kind (demand / defect /
- * consequential), the notice paragraphs it answers, the match status (full / partial / none), the chosen card id(s),
+ * consequential), the notice paragraphs it answers, the match status (full / partial / none, or uncovered for an objection
+ * the code found in the notice and no issue covers), the chosen card id(s),
  * the alternate card ids, the matcher's "why", the "not this if" checks, the facts to confirm with the client, the
  * issue flags, the issue facts and which writer produced its section ({@link #WRITER_TEMPLATE},
  * {@link #WRITER_AI_PARTIAL}, {@link #WRITER_AI_NEW_ISSUE} or {@link #WRITER_PARTNER}).
@@ -67,6 +68,9 @@ public record IssueMatchRecord(int issueNo, String kind, List<String> noticePara
     public String statusReason() {
         String[] r = com.noticedesk.api.service.V7DraftingPipelineService.readyDraftRefusal(flags);
         if (r != null) return "ready draft not valid for this notice: " + r[1];
+        if (com.noticedesk.api.service.V7DraftingPipelineService.STATUS_UNCOVERED.equals(status)) {
+            return "objection found in the notice by code and not identified by the system; a CA must add the reply";
+        }
         String rejected = rejectedCardId();
         if (rejected != null) return "the system proposed entry " + rejected + ", which it was not shown; treated as no match";
         return null;

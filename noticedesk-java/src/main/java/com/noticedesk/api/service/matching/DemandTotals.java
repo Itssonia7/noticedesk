@@ -39,8 +39,8 @@ public final class DemandTotals {
 
     /** The value of an {@link #AMOUNT} match, a lakh / crore unit applied ({@link IndianAmounts}). */
     private static BigDecimal amountOf(Matcher m) {
-        BigDecimal v = IndianAmounts.parse(m.group());
-        return v != null ? v : amountOf(m);
+        // an unreadable amount is skipped by every caller (it used to call itself again, a stack overflow)
+        return IndianAmounts.parse(m.group());
     }
     private static final Pattern NOT_TAX = Pattern.compile("(?i)\\binterest\\b|\\bpenalt|\\blate\\s+fee|\\bfine\\b|\\bredemption\\b");
     private static final Pattern DEMAND_VERB = Pattern.compile("(?i)demand|recover|\\bpaid\\b|\\bpay\\b|payable|revers|disallow");
@@ -74,6 +74,43 @@ public final class DemandTotals {
             if (sum != null) best = best == null || sum.compareTo(best) > 0 ? sum : best;
         }
         return best;
+    }
+
+    /** One lettered / roman / numbered clause of the notice's demand paragraph: its mark ("(a)") and text. */
+    public record DemandClause(String mark, String text) {}
+
+    /**
+     * The clauses of the notice's demand paragraph after "show cause ... why" (the set with the most clauses when the
+     * anchor occurs more than once), each with its mark; empty when the notice has no such clauses.
+     */
+    public static List<DemandClause> demandClauses(String text) {
+        List<DemandClause> best = new ArrayList<>();
+        if (text == null || text.isBlank()) return best;
+        Matcher a = WHY_ANCHOR.matcher(text);
+        while (a.find()) {
+            String tail = text.substring(a.end(), Math.min(text.length(), a.end() + MAX_CLAUSE_CHARS));
+            Matcher next = NEXT_PARA.matcher(tail);
+            if (next.find()) tail = tail.substring(0, next.start());
+            List<DemandClause> found = new ArrayList<>();
+            Matcher m = CLAUSE_MARK.matcher(tail);
+            String mark = null;
+            int start = -1;
+            while (m.find()) {
+                if (start >= 0) found.add(new DemandClause(mark, tail.substring(start, m.start()).replaceAll("\\s+", " ").trim()));
+                mark = m.group().replaceAll("\\s+", "");
+                start = m.end();
+            }
+            if (start >= 0) found.add(new DemandClause(mark, tail.substring(start).replaceAll("\\s+", " ").trim()));
+            if (found.size() >= 2 && found.size() > best.size()) best = found;
+        }
+        return best;
+    }
+
+    /** The start of the "show cause ... why" demand paragraph in the text, or -1. */
+    public static int demandAnchor(String text) {
+        if (text == null) return -1;
+        Matcher a = WHY_ANCHOR.matcher(text);
+        return a.find() ? a.start() : -1;
     }
 
     private static List<String> splitClauses(String tail) {
@@ -220,7 +257,7 @@ public final class DemandTotals {
         return out;
     }
 
-    private record Labelled(AmountKind kind, BigDecimal amount) {}
+    record Labelled(AmountKind kind, BigDecimal amount) {}
 
     /** Each rupee amount of a paragraph with the kind the words just before it name ("Late fee under Section 47 of Rs X"). */
     static List<Labelled> labelledAmounts(String para) {
@@ -234,6 +271,26 @@ public final class DemandTotals {
             AmountKind k = lastLabel(before);
             BigDecimal a = amountOf(m);
             if (a != null && a.signum() > 0) out.add(new Labelled(k, a));
+            prev = m.end();
+        }
+        return out;
+    }
+
+    /** A rupee amount of a text with the kind the words just before it name, and where it stands. */
+    record Positioned(AmountKind kind, BigDecimal amount, int start, int end) {}
+
+    /** As {@link #labelledAmounts}, with each amount's position in {@code para}. */
+    static List<Positioned> positionedAmounts(String para) {
+        List<Positioned> out = new ArrayList<>();
+        if (para == null) return out;
+        Matcher m = AMOUNT.matcher(para);
+        int prev = 0;
+        while (m.find()) {
+            String before = para.substring(Math.max(prev, m.start() - 60), m.start());
+            int cut = Math.max(before.lastIndexOf(". "), before.lastIndexOf("; "));
+            if (cut >= 0) before = before.substring(cut + 1);
+            BigDecimal a = amountOf(m);
+            if (a != null && a.signum() > 0) out.add(new Positioned(lastLabel(before), a, m.start(), m.end()));
             prev = m.end();
         }
         return out;

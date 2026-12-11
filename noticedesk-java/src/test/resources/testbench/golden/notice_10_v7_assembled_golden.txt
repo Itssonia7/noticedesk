@@ -115,6 +115,7 @@ Stage 3 Notes:
   * Notice header read by code from the notice text (upload reading only where the text gives nothing): section Section 171, stage anti_profiteering, notice no. NAPA/ND/2023-24/1010, dated 05-06-2023, tax period not found, financial year 2022-23, authority not found, reply due 21 days from the date of receipt.
   * Total demand reconciliation: the notice states no total; the demand lines read from the notice add up to Rs 15,00,000 (Tax Rs 15,00,000). The reply prints the computed figure, marked to confirm.
   * Code defect checks: limitation_73=ok (not applicable: not a Section 73 SCN); premature_74=ok (not applicable: not a Section 74 SCN); din=cannot_test (issuing authority not stated in the header); signature=ok (no blank signature block in the last 25 lines); drc01a_reply_time=ok (not applicable: not a DRC-01A).
+  * Objections in the notice by code: 3. Issues identified: 1. Uncovered: 0. (read from the notice's demand clauses)
   * Citation Reckitt Benckiser India Pvt Ltd v. Union of India (Delhi High Court, 2024): VERIFIED - Matched IndianKanoon judgment: Reckitt Benckiser India Private Limited vs Union Of India on 29 January, 2024
   * Citations block: case law 1.
   * Citations block: AI-written case law by search result: VERIFIED 1.

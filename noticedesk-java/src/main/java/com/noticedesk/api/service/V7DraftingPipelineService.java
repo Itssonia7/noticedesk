@@ -51,6 +51,8 @@ import com.noticedesk.api.service.matching.NoticeHeaderFacts;
 import com.noticedesk.api.service.matching.NoticeHeaderReader;
 import com.noticedesk.api.service.matching.PrayerStripper;
 import com.noticedesk.api.service.matching.ReadyDraftValidity;
+import com.noticedesk.api.service.matching.NoticeObjections;
+import com.noticedesk.api.service.matching.ObjectionCoverage;
 import com.noticedesk.api.service.matching.ReplyAssemblyService;
 import com.noticedesk.api.service.matching.ReplyAssemblyService.AiFragment;
 import com.noticedesk.api.service.matching.ReplyAssemblyService.AiIssueContent;
@@ -460,6 +462,10 @@ public class V7DraftingPipelineService {
             matchingResult = matchingResult.withIssues(issues);
         }
 
+        // ---- Stage 1a++: the notice's own objections counted by code, each to be covered by an issue the matcher returned;
+        // an objection none covers gets a marked gap and a blocking finding, never a writer call
+        ObjectionsOutcome objections = countObjections(issues, fullOcrText, noticeId, notes);
+
         // ---- Stage 1b: card-specific template variables the matcher does not extract (one call per notice)
         List<MatchedIssue> withVariables = extractTemplateVariables(issues, matchingResult, input, fullOcrText, noticeId, budget,
                 notes, stageFlags);
@@ -690,7 +696,7 @@ public class V7DraftingPipelineService {
                     draftSection, noticeSectionRaw, noticeType);
         }
         AssembledReplyResult assemblyResult = replyAssemblyService.assembleReply(
-                matchingResult, filledTemplates, input, draftStage, aiContent, hsContent, notes);
+                matchingResult, filledTemplates, input, draftStage, aiContent, hsContent, notes, objections.gaps());
 
         List<DraftCheckResult> checkResults = new ArrayList<>(
                 draftCheckService.runAllChecks(matchingResult, assemblyResult, draftSection, draftStage, fullOcrText));
@@ -740,7 +746,13 @@ public class V7DraftingPipelineService {
 
         // independent checks added after Section 13 was rendered (the partner sees them as draft findings): the demand
         // lines read from the notice text by code, and the template / official references (stored results, no search)
-        checkResults.add(draftCheckService.demandCoverageCheck(assemblyResult.sections(), fullOcrText));
+        // the notice's objections counted by code that no issue covers: one blocking finding each; their demand lines are
+        // reported with them, not again by the demand-lines check
+        DraftCheckResult objectionCheck = draftCheckService.objectionCoverageCheck(assemblyResult.sections(), objections.uncovered());
+        if (!objections.uncovered().isEmpty()) checkResults.add(objectionCheck);
+        checkResults.addAll(objections.warnings());
+        checkResults.add(draftCheckService.demandCoverageCheck(assemblyResult.sections(), fullOcrText,
+                DraftCheckService.lineKeysOf(objectionCheck)));
         // the ready drafts used whose validity (period / section / stage) is not recorded: one grouped warning
         DraftCheckResult validityRecorded = validityRecordedCheck(validity.notRecorded());
         if (!validityRecorded.passed()) checkResults.add(validityRecorded);
@@ -785,8 +797,8 @@ public class V7DraftingPipelineService {
                 assemblyResult.paragraphSourceMap(),
                 checkResults,
                 aiRecords,
-                checkContext(draftSection, draftStage, matchingResult, citationReport.contextEntries()),
-                issueMatchRecords(issues, writers)
+                withObjections(checkContext(draftSection, draftStage, matchingResult, citationReport.contextEntries()), objections),
+                withUncovered(issueMatchRecords(issues, writers), objections)
         );
     }
 
@@ -797,6 +809,21 @@ public class V7DraftingPipelineService {
         }
         return "partial".equalsIgnoreCase(issue.status()) && partialDraftingAgent != null
                 ? IssueMatchRecord.WRITER_AI_PARTIAL : IssueMatchRecord.WRITER_AI_NEW_ISSUE;
+    }
+
+    /** The check context with the uncovered objections (re-checked when the text is edited). */
+    static Map<String, Object> withObjections(Map<String, Object> ctx, ObjectionsOutcome o) {
+        Map<String, Object> out = new LinkedHashMap<>(ctx != null ? ctx : Map.of());
+        out.put(CTX_UNCOVERED_OBJECTIONS, o != null ? o.uncovered() : List.of());
+        return out;
+    }
+
+    /** The issue records followed by one {@value #STATUS_UNCOVERED} record per objection no issue covers. */
+    static List<IssueMatchRecord> withUncovered(List<IssueMatchRecord> records, ObjectionsOutcome o) {
+        if (o == null || o.records().isEmpty()) return records;
+        List<IssueMatchRecord> out = new ArrayList<>(records);
+        out.addAll(o.records());
+        return out;
     }
 
     /** One issue_matches record per issue (anonymised; the draft run restores them before storing). */
@@ -1379,6 +1406,117 @@ public class V7DraftingPipelineService {
                     sc.mismatches().stream().map(m -> m.cardId() + ": " + m.inputStage() + " vs " + m.cardStage()).toList()));
         }
         return sc.issues();
+    }
+
+    /** Check context key: the objections of the notice no issue covered (re-checked when the text is edited). */
+    public static final String CTX_UNCOVERED_OBJECTIONS = "uncovered_objections";
+    /** issue_matches status of an objection the code found in the notice and no matched issue covers. */
+    public static final String STATUS_UNCOVERED = "uncovered";
+
+    /**
+     * Result of {@link #countObjections}: the reading and coverage, the gaps for the assembly, the uncovered objections as
+     * check entries, their issue_matches records, and the warnings (issues mapping to no objection; nothing counted).
+     */
+    public record ObjectionsOutcome(ObjectionCoverage.Result coverage, List<ReplyAssemblyService.ObjectionGap> gaps,
+                                    List<Map<String, Object>> uncovered, List<IssueMatchRecord> records, List<DraftCheckResult> warnings) {}
+
+    /** "[[MISSING: reply to Objection 7 (penalty, Rs 25,000) — not identified by the system; a CA must add it]]". */
+    static String gapMarker(NoticeObjections.Objection o) {
+        return "[[MISSING: reply to " + o.label() + " (" + o.amountsText() + ") — not identified by the system; a CA must add it]]";
+    }
+
+    /**
+     * Guardrail 1 (phase A3). The notice's objections are counted by code from its text ({@link NoticeObjections}) and
+     * each must be covered by an issue the matcher returned ({@link ObjectionCoverage}). An objection no issue covers:
+     * the next free issue number, a marked gap in Section 04 (never a writer call, no cost), a partner note line, an
+     * issue_matches record with status {@value #STATUS_UNCOVERED} (kind demand, writer partner), and an entry for the
+     * blocking check {@link DraftCheckService#objectionCoverageCheck}. Matcher issues that map to no objection give one
+     * grouped warning; a notice whose objections cannot be counted gives one warning. The partner note gets the count.
+     */
+    ObjectionsOutcome countObjections(List<MatchedIssue> issues, String text, UUID noticeId, List<String> notes) {
+        NoticeObjections.Reading reading = NoticeObjections.read(text);
+        ObjectionCoverage.Result cov = ObjectionCoverage.check(reading, issues, text);
+        List<DemandTotals.DemandLine> lines = DemandTotals.demandLines(text);
+        int next = 1;
+        for (MatchedIssue i : issues != null ? issues : List.<MatchedIssue>of()) next = Math.max(next, i.issueNo() + 1);
+
+        List<ReplyAssemblyService.ObjectionGap> gaps = new ArrayList<>();
+        List<Map<String, Object>> uncovered = new ArrayList<>();
+        List<IssueMatchRecord> records = new ArrayList<>();
+        int issueCount = issues != null ? issues.size() : 0;
+        notes.add("Objections in the notice by code: " + cov.count() + ". Issues identified: " + issueCount + ". Uncovered: "
+                + cov.uncovered().size() + "." + (reading.found() ? " (read from the notice's " + layoutWords(reading.layout()) + ")" : ""));
+        for (NoticeObjections.Objection o : cov.uncovered()) {
+            int no = next++;
+            String marker = gapMarker(o);
+            List<DemandTotals.DemandLine> linked = ObjectionCoverage.linkedDemandLines(o, lines);
+            gaps.add(new ReplyAssemblyService.ObjectionGap(no, HtmlSanitizer.sanitize(o.label()), HtmlSanitizer.sanitize(o.title()),
+                    o.amountsText(), o.parasText(), HtmlSanitizer.sanitize(marker)));
+
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put(DraftCheckService.OBJ_KEY, o.key());
+            entry.put(DraftCheckService.OBJ_LABEL, o.label());
+            entry.put(DraftCheckService.OBJ_TITLE, o.title());
+            entry.put(DraftCheckService.OBJ_PARAS, o.paras());
+            entry.put("paras_text", o.parasText());
+            entry.put("amounts_text", o.amountsText());
+            entry.put(DraftCheckService.OBJ_AMOUNTS, o.amounts().stream().map(v -> v.stripTrailingZeros().toPlainString()).toList());
+            entry.put("issue_no", no);
+            entry.put(DraftCheckService.OBJ_MARKER, HtmlSanitizer.sanitize(marker));
+            entry.put(DraftCheckService.OBJ_LINE_KEYS, linked.stream().map(DemandTotals.DemandLine::key).toList());
+            entry.put("demand_lines", linked.stream().map(l -> l.kind().label().toLowerCase(Locale.ROOT) + " "
+                    + TemplateFillService.formatIndianCurrency(l.amount()) + (l.section() != null ? " under Section " + l.section() : "")).toList());
+            uncovered.add(entry);
+
+            Map<String, Object> facts = new LinkedHashMap<>();
+            facts.put("label", o.label());
+            facts.put("title", o.title());
+            o.byKind().forEach((k, v) -> facts.put("amount_" + k.name().toLowerCase(Locale.ROOT), v.stripTrailingZeros().toPlainString()));
+            if (o.byKind().size() == 1) facts.put("amount", o.byKind().values().iterator().next().stripTrailingZeros().toPlainString());
+            facts.put("source", o.source());
+            records.add(new IssueMatchRecord(no, IssueMatchingAgent.KIND_DEMAND, o.paras(), STATUS_UNCOVERED, List.of(), List.of(),
+                    "not identified by the system: " + o.label() + " of the notice is not covered by any issue the matcher returned",
+                    List.of(), List.of(), List.of(), facts, IssueMatchRecord.WRITER_PARTNER));
+
+            notes.add("Issue #" + no + ": UNCOVERED objection of the notice: " + HtmlSanitizer.sanitize(o.label())
+                    + (o.title() != null && !o.title().isBlank() ? " (\"" + HtmlSanitizer.sanitize(o.title()) + "\")" : "")
+                    + (o.paras().isEmpty() ? "" : ", " + o.parasText()) + ", " + o.amountsText()
+                    + ": not identified by the system, so no reply was drafted and no AI cost was spent; a CA must add the reply at the"
+                    + " marked gap in Section 04.");
+            log.warn("Notice {}: objection {} not covered by any matched issue (issue #{} gap)", noticeId, o.key(), no);
+        }
+
+        List<DraftCheckResult> warnings = new ArrayList<>();
+        if (!reading.found()) {
+            notes.add("The notice's objections could not be counted by code for this layout; the issue list is the system's reading only.");
+            warnings.add(new DraftCheckResult(DraftCheckService.CHECK_OBJECTIONS_COUNTED, "warn", false,
+                    Map.of("message", "the notice's objections could not be counted by code for this layout; the issue list is the"
+                            + " system's reading only")));
+        } else if (!cov.issuesWithoutObjection().isEmpty()) {
+            List<Map<String, Object>> list = new ArrayList<>();
+            for (MatchedIssue i : cov.issuesWithoutObjection()) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("issue_no", i.issueNo());
+                m.put("notice_paras", i.noticeParas() != null ? i.noticeParas() : List.of());
+                Object amount = i.facts() != null ? i.facts().get("amount") : null;
+                if (amount != null) m.put("amount", amount.toString());
+                list.add(m);
+            }
+            notes.add("Issues that map to no objection the code found in the notice: " + cov.issuesWithoutObjection().stream()
+                    .map(i -> "#" + i.issueNo()).toList() + " (the system may have split an objection or found one the layout"
+                    + " reader missed: partner to check).");
+            warnings.add(new DraftCheckResult(DraftCheckService.CHECK_ISSUES_WITHOUT_OBJECTION, "warn", false, Map.of("issues", list)));
+        }
+        return new ObjectionsOutcome(cov, gaps, uncovered, records, warnings);
+    }
+
+    private static String layoutWords(String layout) {
+        return switch (layout) {
+            case NoticeObjections.SOURCE_HEADING -> "numbered headings";
+            case NoticeObjections.SOURCE_DEMAND_CLAUSE -> "demand clauses";
+            case NoticeObjections.SOURCE_DEMAND_TABLE -> "demand table";
+            default -> layout;
+        };
     }
 
     /** Issue flag ("ready_draft_not_valid: NDK-xxx: period: ..."): the card's ready draft is outside its validity for this notice. */

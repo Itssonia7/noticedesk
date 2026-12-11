@@ -96,7 +96,14 @@ public class DraftFindingsService {
         List<DraftCheckResult> results = new ArrayList<>(checks.runAllChecks(mr, ar,
                 (String) c.get(V7DraftingPipelineService.CTX_NOTICE_SECTION), (String) c.get(V7DraftingPipelineService.CTX_STAGE),
                 noticeText));
-        results.add(checks.demandCoverageCheck(sections, noticeText));
+        // the notice's objections no issue covered at generation: still open while the gap marker stays or no reply names them;
+        // the demand lines of an objection still open are reported with it, not again
+        List<Map<String, Object>> uncovered = c.get(V7DraftingPipelineService.CTX_UNCOVERED_OBJECTIONS) != null
+                ? om.convertValue(c.get(V7DraftingPipelineService.CTX_UNCOVERED_OBJECTIONS), new TypeReference<List<Map<String, Object>>>() {})
+                : List.of();
+        DraftCheckResult objections = checks.objectionCoverageCheck(sections, uncovered);
+        results.add(objections);
+        results.add(checks.demandCoverageCheck(sections, noticeText, DraftCheckService.lineKeysOf(objections)));
         results.add(checks.anonymisationTokenCheck(sections));
 
         // citations: one not verified stays a finding while it is still in the client-facing text

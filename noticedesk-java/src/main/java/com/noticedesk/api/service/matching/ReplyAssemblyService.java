@@ -99,6 +99,13 @@ public class ReplyAssemblyService {
             String summaryLine
     ) {}
 
+    /**
+     * An objection the notice states (counted by code, {@link NoticeObjections}) that no matched issue covers. It is given
+     * its own issue number after the matcher's, a heading in Section 04 holding only {@code marker} (a [[MISSING]] gap a CA
+     * must fill), a line in Sections 01 and 13 and the filing layout; no template and no writer is ever used for it.
+     */
+    public record ObjectionGap(int issueNo, String label, String title, String amountsText, String parasText, String marker) {}
+
     /** High-stakes narrative for sections 01 and 03 (printed after the code-built fact paragraphs). */
     public record HighStakesContent(String section01Html, String section03Html) {}
 
@@ -139,6 +146,21 @@ public class ReplyAssemblyService {
             HighStakesContent highStakes,
             List<String> internalNotes
     ) {
+        return assembleReply(matchingResult, filledTemplates, input, stageName, aiContent, highStakes, internalNotes, List.of());
+    }
+
+    /** As above, with the objections of the notice no matched issue covers ({@link ObjectionGap}). */
+    public AssembledReplyResult assembleReply(
+            MatchingResult matchingResult,
+            List<FilledTemplateResult> filledTemplates,
+            DraftingAgent.DraftingInput input,
+            String stageName,
+            Map<Integer, AiIssueContent> aiContent,
+            HighStakesContent highStakes,
+            List<String> internalNotes,
+            List<ObjectionGap> objectionGaps
+    ) {
+        List<ObjectionGap> gaps = objectionGaps != null ? objectionGaps : List.of();
         List<AssembledSection> rawSections = new ArrayList<>();
         List<SourceMapEntry> finalSourceMap = new ArrayList<>();
         List<String> assemblyFlags = new ArrayList<>();
@@ -244,6 +266,15 @@ public class ReplyAssemblyService {
                     sec04Sub, globalParaNo, blockIdToRefTag, finalSourceMap, pendingAiMarkers, missingMarkers, assemblyFlags, notes);
         }
 
+        // an objection of the notice no issue covers: its heading and the marked gap only (no template, no writer)
+        for (ObjectionGap g : gaps) {
+            sec04.append("<h3>Issue #").append(g.issueNo()).append(" Grounds of Defence</h3>");
+            issueNoToRefTag.put(g.issueNo(), "4." + sec04Sub[0]);
+            sec04.append("<p>4.").append(sec04Sub[0]++).append(" ").append(g.marker()).append("</p>");
+            String inner = g.marker().replaceAll("^\\[\\[MISSING:\\s*", "").replaceAll("\\]\\]$", "");
+            addOnce(missingMarkers, inner);
+        }
+
         // ---------------------------------------------------------------- Section 01
         StringBuilder sec01 = new StringBuilder();
         sec01.append("<p><strong>Executive Summary:</strong> Reply to ").append(docLabel).append(" Ref ").append(noticeRef)
@@ -290,6 +321,10 @@ public class ReplyAssemblyService {
             }
             sec01.append("</li>");
         }
+        for (ObjectionGap g : gaps) {
+            sec01.append("<li><strong>Issue #").append(g.issueNo()).append("</strong> (").append(g.label()).append("): ")
+                 .append("not yet answered; see the marked gap at para {{ref:ISSUE-").append(g.issueNo()).append("}}.</li>");
+        }
         sec01.append("</ul>");
         rawSections.add(new AssembledSection(1, "01 Executive Summary", sec01.toString()));
 
@@ -303,7 +338,8 @@ public class ReplyAssemblyService {
         }
         sec02.append(isNonScn(docKind) ? " issued under " : " under ").append(noticeSec).append(" of the ").append(lawName(input))
              .append(", for ").append(fyPhrase).append(".</p>");
-        sec02.append("<p>The notice raises ").append(matchedIssues.size()).append(matchedIssues.size() == 1 ? " issue" : " issues")
+        int issueCount = matchedIssues.size() + gaps.size();
+        sec02.append("<p>The notice raises ").append(issueCount).append(issueCount == 1 ? " issue" : " issues")
              .append(", each answered in Section 04")
              .append(defectIssues.isEmpty() ? "" : " (procedural objections in Section 07)")
              .append(" and paragraph-wise in Section 05.</p>");
@@ -527,6 +563,13 @@ public class ReplyAssemblyService {
             }
             sec13.append("</li>");
         }
+        for (ObjectionGap g : gaps) {
+            sec13.append("<li>Issue #").append(g.issueNo()).append(": Match Status=uncovered (objection found in the notice by code,")
+                  .append(" not identified by the system): ").append(g.label())
+                  .append(g.title() != null && !g.title().isBlank() ? " \u2014 " + g.title() : "")
+                  .append(g.parasText() != null && !g.parasText().isBlank() ? ", " + g.parasText() : "")
+                  .append(", ").append(g.amountsText()).append(", Written by=nobody (a CA must add the reply; no AI cost spent)</li>");
+        }
         sec13.append("</ul>");
 
         sec13.append("<p><strong>Procedural Objection Options (Partner to Select):</strong></p><ul>");
@@ -551,7 +594,7 @@ public class ReplyAssemblyService {
         sec13.append("<!-- CHECK_RESULTS_PLACEHOLDER -->");
         sec13.append(layoutMeta(input, noticeInfo, matchedIssues, substantiveIssues, defectIssues, ai, docLabel, docKind, noticeSec,
                 noticeRef, noticeDate, gstin, clientName, fy, fyPhrase, taxPeriod, refundNotice ? null : taxTotalForTable(demandRec, totalDemand),
-                paraMetas, cardTitles(matchedIssues)).toComment());
+                paraMetas, cardTitles(matchedIssues), gaps).toComment());
         rawSections.add(new AssembledSection(13, "13 Internal Partner Note", sec13.toString()));
 
         // ---------------------------------------------------------------- Section 14
@@ -624,7 +667,8 @@ public class ReplyAssemblyService {
                                          List<MatchedIssue> substantive, List<MatchedIssue> defects, Map<Integer, AiIssueContent> ai,
                                          String docLabel, StageResolver.DocumentKind docKind, String noticeSec, String noticeRef,
                                          String noticeDate, String gstin, String clientName, String fy, String fyPhrase, String taxPeriod,
-                                         String totalDemand, List<LayoutMeta.ParaMeta> paraMetas, Map<String, String> cardTitles) {
+                                         String totalDemand, List<LayoutMeta.ParaMeta> paraMetas, Map<String, String> cardTitles,
+                                         List<ObjectionGap> gaps) {
         String ocr = input != null ? input.noticeOcrExcerpt() : null;
         NoticeLetterHead.Head head = NoticeLetterHead.read(ocr);
         List<LayoutMeta.IssueMeta> issues = new ArrayList<>();
@@ -645,6 +689,11 @@ public class ReplyAssemblyService {
             String writerNote = writer != null && writer.startsWith("none (") ? writer.substring(6).replaceAll("\\)$", "") : null;
             String kind = i.isDefect() ? LayoutMeta.KIND_DEFECT : i.isConsequential() ? LayoutMeta.KIND_CONSEQUENTIAL : LayoutMeta.KIND_DEMAND;
             issues.add(new LayoutMeta.IssueMeta(i.issueNo(), titles.get(i.issueNo()), issueAmount(i), kind, i.parentIssueNo(), writerNote, null));
+        }
+        for (ObjectionGap g : gaps) {
+            String title = g.label() + (g.title() != null && !g.title().isBlank() ? ": " + g.title() : "");
+            issues.add(new LayoutMeta.IssueMeta(g.issueNo(), title, null, LayoutMeta.KIND_DEMAND, null,
+                    "not identified by the system; a CA must add the reply", null));
         }
         String period = fy != null ? fyPhrase : taxPeriod;
         return new LayoutMeta(docLabel, formatFullNoticeType(noticeSec, docKind), noticeRef, noticeDate, noticeSec, lawName(input),
