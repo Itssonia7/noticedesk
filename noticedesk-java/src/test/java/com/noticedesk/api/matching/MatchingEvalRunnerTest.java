@@ -255,9 +255,21 @@ class MatchingEvalRunnerTest {
      * {@code expected} is the number of expected issues after de-duplication.
      */
     record CardScore(int expected, int correct, int primaryRightStatusWrong, int rightCardInAlternates, int wrongCard,
-                     int missed, int extra, List<WrongMatchInfo> wrong) {
+                     int missed, int extra, int unsureExpectedAmongCandidates, int unsureExpectedNotAmongCandidates,
+                     List<WrongMatchInfo> wrong) {
+        /** The score before the unsure outcome existed (no unsure issue paired). */
+        CardScore(int expected, int correct, int primaryRightStatusWrong, int rightCardInAlternates, int wrongCard,
+                  int missed, int extra, List<WrongMatchInfo> wrong) {
+            this(expected, correct, primaryRightStatusWrong, rightCardInAlternates, wrongCard, missed, extra, 0, 0, wrong);
+        }
+
         boolean allCorrect() {
             return correct == expected && extra == 0;
+        }
+
+        /** Expected issues the matcher answered "unsure" on, with or without the expected card among the candidates. */
+        int unsure() {
+            return unsureExpectedAmongCandidates + unsureExpectedNotAmongCandidates;
         }
     }
 
@@ -265,6 +277,8 @@ class MatchingEvalRunnerTest {
     static final String KIND_RIGHT_CARD_IN_ALTERNATES = "right card only in alternates";
     static final String KIND_WRONG = "wrong";
     static final String KIND_MISSED = "missed";
+    static final String KIND_UNSURE_AMONG_CANDIDATES = "unsure, expected card among candidates";
+    static final String KIND_UNSURE_NOT_AMONG_CANDIDATES = "unsure, expected card not among candidates";
 
     /**
      * Card-level accuracy against the PRIMARY card only (a shortlist counts for nothing). The answer key's
@@ -276,10 +290,16 @@ class MatchingEvalRunnerTest {
      *       no card);</li>
      *   <li>primary card right, status wrong: the returned primary is an expected id, the status differs;</li>
      *   <li>right card only in alternates: an expected id is among the returned alternates (any status);</li>
-     *   <li>wrong: an unused returned issue remains (same status first) but neither its primary nor its
-     *       alternates is an expected id;</li>
+     *   <li>unsure, expected card among candidates: a returned issue with status "unsure" (prompt v4) names an
+     *       expected id among its candidates;</li>
+     *   <li>wrong (a confident wrong card) or unsure, expected card not among candidates: an unused returned issue
+     *       remains (same status first) but neither its primary nor its alternates nor its candidates is an expected
+     *       id; it is "unsure, not among candidates" when that issue's status is unsure, else wrong;</li>
      *   <li>missed: no unused returned issue remains.</li>
      * </ol>
+     * Steps 2 to 5 run as phases over all expected issues not yet correct (every such issue tries step 2 before any
+     * tries step 3, and so on), so an issue paired by the fallback never takes a returned issue that names another
+     * expected issue's card. An unsure answer is never correct and never a confident wrong card.
      * Returned issues beyond the de-duplicated expected count are extra. For a private notice only statuses
      * and card ids are reported; the model's explanation is withheld.
      */
@@ -327,36 +347,59 @@ class MatchingEvalRunnerTest {
                 : returned.stream().map(MatchingEvalRunnerTest::gotColumn).collect(java.util.stream.Collectors.joining(", "));
         boolean withhold = isPrivate && !showWhy;
         String withheld = "(withheld: private notice)";
+
+        // phases over the expected issues not yet correct; each pairs with at most one unused returned issue
+        Map<Integer, Integer> pairedWith = new HashMap<>();
+        Map<Integer, String> kindOf = new HashMap<>();
+        List<java.util.function.BiFunction<List<String>, String, java.util.function.Predicate<MatchedIssue>>> phases = List.of(
+                (cards, status) -> got -> !got.isUnsure() && contains(cards, got.primaryCardId()),
+                (cards, status) -> got -> !got.isUnsure() && overlaps(cards, got.alternateCardIds()),
+                (cards, status) -> got -> got.isUnsure() && overlaps(cards, got.candidateIds()));
+        List<String> phaseKinds = List.of(KIND_PRIMARY_RIGHT_STATUS_WRONG, KIND_RIGHT_CARD_IN_ALTERNATES, KIND_UNSURE_AMONG_CANDIDATES);
+        for (int p = 0; p < phases.size(); p++) {
+            for (int e : unresolved) {
+                if (kindOf.containsKey(e)) continue;
+                JsonNode exp = expectedIssues.get(e);
+                int idx = firstUnused(returned, used, phases.get(p).apply(cardIds(exp.path("card_ids")), expectedStatus(exp)));
+                if (idx >= 0) {
+                    used[idx] = true;
+                    pairedWith.put(e, idx);
+                    kindOf.put(e, phaseKinds.get(p));
+                }
+            }
+        }
+        for (int e : unresolved) {
+            if (kindOf.containsKey(e)) continue;
+            String expStatus = expectedStatus(expectedIssues.get(e));
+            int idx = firstUnused(returned, used, got -> expStatus.equalsIgnoreCase(got.status()));
+            if (idx < 0) idx = firstUnused(returned, used, got -> true);
+            if (idx >= 0) {
+                used[idx] = true;
+                pairedWith.put(e, idx);
+                kindOf.put(e, returned.get(idx).isUnsure() ? KIND_UNSURE_NOT_AMONG_CANDIDATES : KIND_WRONG);
+            } else {
+                kindOf.put(e, KIND_MISSED);
+            }
+        }
+
+        int unsureAmong = 0, unsureNotAmong = 0;
         List<WrongMatchInfo> wrong = new ArrayList<>();
         for (int e : unresolved) {
             JsonNode exp = expectedIssues.get(e);
             String expStatus = expectedStatus(exp);
             List<String> expCards = cardIds(exp.path("card_ids"));
-            String kind;
-            int idx = firstUnused(returned, used, got -> contains(expCards, got.primaryCardId()));
-            if (idx >= 0) {
-                kind = KIND_PRIMARY_RIGHT_STATUS_WRONG;
-                primaryRightStatusWrong++;
-            } else {
-                idx = firstUnused(returned, used, got -> overlaps(expCards, got.alternateCardIds()));
-                if (idx >= 0) {
-                    kind = KIND_RIGHT_CARD_IN_ALTERNATES;
-                    inAlternates++;
-                } else {
-                    idx = firstUnused(returned, used, got -> expStatus.equalsIgnoreCase(got.status()));
-                    if (idx < 0) idx = firstUnused(returned, used, got -> true);
-                    if (idx >= 0) {
-                        kind = KIND_WRONG;
-                        wrongCard++;
-                    } else {
-                        kind = KIND_MISSED;
-                        missed++;
-                    }
-                }
+            String kind = kindOf.get(e);
+            switch (kind) {
+                case KIND_PRIMARY_RIGHT_STATUS_WRONG -> primaryRightStatusWrong++;
+                case KIND_RIGHT_CARD_IN_ALTERNATES -> inAlternates++;
+                case KIND_UNSURE_AMONG_CANDIDATES -> unsureAmong++;
+                case KIND_UNSURE_NOT_AMONG_CANDIDATES -> unsureNotAmong++;
+                case KIND_WRONG -> wrongCard++;
+                default -> missed++;
             }
+            Integer idx = pairedWith.get(e);
             String why;
-            if (idx >= 0) {
-                used[idx] = true;
+            if (idx != null) {
                 why = withhold ? withheld : reasonOf(returned.get(idx), showWhy);
             } else {
                 why = returned.isEmpty() ? "No issue returned" : withhold ? withheld : reasonOf(returned.get(0), showWhy);
@@ -368,7 +411,8 @@ class MatchingEvalRunnerTest {
             wrong.add(new WrongMatchInfo(noticeId, expectedCount + " issue(s) [extra returned: " + extra + "]", gotAll,
                     withhold ? withheld : "More issues returned than the answer key expects"));
         }
-        return new CardScore(expectedCount, correct, primaryRightStatusWrong, inAlternates, wrongCard, missed, extra, wrong);
+        return new CardScore(expectedCount, correct, primaryRightStatusWrong, inAlternates, wrongCard, missed, extra,
+                unsureAmong, unsureNotAmong, wrong);
     }
 
     /**
@@ -408,6 +452,7 @@ class MatchingEvalRunnerTest {
         if (i.isConsequential() && i.parentIssueNo() != null) kind += "(parent " + i.parentIssueNo() + ")";
         String s = kind + ":" + i.status() + cardList(i.cardIds());
         if (i.alternateCardIds() != null && !i.alternateCardIds().isEmpty()) s += " alt" + cardList(i.alternateCardIds());
+        if (i.isUnsure()) s += " cand" + cardList(i.candidateIds());
         return s;
     }
 
@@ -552,6 +597,25 @@ class MatchingEvalRunnerTest {
     }
 
     /**
+     * The outcome counts in one fixed order, as printed per notice and per set: correct, confident wrong card, unsure
+     * (expected card among candidates), unsure (expected card not among candidates), right card only in alternates,
+     * missed, extra; then the primary-right-status-wrong count, which is none of these.
+     */
+    static String outcomesText(int expected, int correct, int confidentWrong, int unsureAmong, int unsureNotAmong,
+                               int altOnly, int missed, int extra, int primaryRightStatusWrong) {
+        return "expected=" + expected + " correct=" + correct + " confident_wrong=" + confidentWrong
+                + " unsure_expected_among_candidates=" + unsureAmong + " unsure_expected_not_among_candidates=" + unsureNotAmong
+                + " right_card_only_in_alternates=" + altOnly + " missed=" + missed + " extra=" + extra
+                + " primary_right_status_wrong=" + primaryRightStatusWrong;
+    }
+
+    /** The per-notice headline line of the outcomes. */
+    static String headlineLine(String noticeId, CardScore c) {
+        return "  " + noticeId + " outcomes: " + outcomesText(c.expected(), c.correct(), c.wrongCard(), c.unsureExpectedAmongCandidates(),
+                c.unsureExpectedNotAmongCandidates(), c.rightCardInAlternates(), c.missed(), c.extra(), c.primaryRightStatusWrong());
+    }
+
+    /**
      * Evaluates one notice set. The returned JSON holds only notice IDs and metrics; for the private
      * set nothing from the notice text or the model's explanation is printed or stored.
      */
@@ -587,6 +651,8 @@ class MatchingEvalRunnerTest {
         int cardIssuesWrong = 0;
         int cardIssuesMissed = 0;
         int cardIssuesExtra = 0;
+        int cardUnsureAmong = 0;
+        int cardUnsureNotAmong = 0;
         int noticesAllIssuesCorrect = 0;
 
         // v3 defect issues: returned (kind = defect) and expected (card in defect_cards.txt; skipped without the file)
@@ -730,7 +796,10 @@ class MatchingEvalRunnerTest {
             cardIssuesWrong += cards.wrongCard();
             cardIssuesMissed += cards.missed();
             cardIssuesExtra += cards.extra();
+            cardUnsureAmong += cards.unsureExpectedAmongCandidates();
+            cardUnsureNotAmong += cards.unsureExpectedNotAmongCandidates();
             if (cards.allCorrect()) noticesAllIssuesCorrect++;
+            System.out.println(headlineLine(noticeId, cards));
             wrongMatches.addAll(cards.wrong());
 
             // Issue splitting (prompt rule 4): one issue per distinct ground; consequential interest / penalty not split
@@ -763,6 +832,8 @@ class MatchingEvalRunnerTest {
             evalItem.put("issues_wrong", cards.wrongCard());
             evalItem.put("issues_missed", cards.missed());
             evalItem.put("issues_extra", cards.extra());
+            evalItem.put("issues_unsure_expected_among_candidates", cards.unsureExpectedAmongCandidates());
+            evalItem.put("issues_unsure_expected_not_among_candidates", cards.unsureExpectedNotAmongCandidates());
             evalItem.put("all_issues_correct", cards.allCorrect());
             evalItem.put("defect_issues_returned", defectIssuesReturned(result.issues()));
             if (defectCardIds != null) evalItem.put("defect_issues_expected", defectIssuesExpected(answerKey, defectCardIds));
@@ -797,9 +868,11 @@ class MatchingEvalRunnerTest {
         System.out.printf("Cache Read Tokens (Calls 2+): %d%n", totalCacheReadTokensCall2Plus);
         System.out.printf("Total Benchmark Cost (all billed calls, failed included): %.4f INR%n", setCostInr.doubleValue());
         System.out.printf("Card-level accuracy (primary card only): issues expected (deduped)=%d | correct primary (status+card)=%d (%s) "
-                        + "| primary card right, status wrong=%d | right card only in alternates=%d | wrong=%d | missed=%d | extra returned=%d%n",
+                        + "| primary card right, status wrong=%d | right card only in alternates=%d | confident wrong=%d | missed=%d | extra returned=%d%n",
                 cardIssuesExpected, cardIssuesCorrect, RunCostLedger.pct(cardIssuesCorrect, cardIssuesExpected, successfulCalls),
                 cardPrimaryRightStatusWrong, cardRightInAlternates, cardIssuesWrong, cardIssuesMissed, cardIssuesExtra);
+        System.out.println("Outcomes (" + setName + " set): " + outcomesText(cardIssuesExpected, cardIssuesCorrect, cardIssuesWrong,
+                cardUnsureAmong, cardUnsureNotAmong, cardRightInAlternates, cardIssuesMissed, cardIssuesExtra, cardPrimaryRightStatusWrong));
         System.out.printf("Notices with all issues correct (status+primary card, no extra): %d of %d successful%n", noticesAllIssuesCorrect, successfulCalls);
         System.out.println("Defect issues (kind=defect): returned=" + defectReturned + " | expected="
                 + (defectCardIds == null ? "n/a (no defect_cards.txt)" : String.valueOf(defectExpected)));
@@ -845,6 +918,8 @@ class MatchingEvalRunnerTest {
         summaryReport.put("issues_wrong", cardIssuesWrong);
         summaryReport.put("issues_missed", cardIssuesMissed);
         summaryReport.put("issues_extra", cardIssuesExtra);
+        summaryReport.put("issues_unsure_expected_among_candidates", cardUnsureAmong);
+        summaryReport.put("issues_unsure_expected_not_among_candidates", cardUnsureNotAmong);
         summaryReport.put("issue_card_accuracy_pct", RunCostLedger.pctValue(cardIssuesCorrect, cardIssuesExpected, successfulCalls));
         summaryReport.put("notices_all_issues_correct", noticesAllIssuesCorrect);
         summaryReport.put("defect_issues_returned", defectReturned);
