@@ -172,8 +172,11 @@ class MatchingEvalPromptComparisonTest {
                 List.of(), null, c, List.of("Which?"));
     }
 
-    @Test
-    void twoPrompts_oneTable_theRunCapCoversBothPrompts_andTheEstimateComesBeforeTheFirstCall() throws Exception {
+    /** The result of a fake two-prompt run: the run JSON, everything printed, the ledger and the prompt at each call. */
+    record FakeRun(ObjectNode run, String out, RunCostLedger ledger, List<String> promptAtCall, AppProperties props) {}
+
+    /** Runs the two invented notices under v3 then v4 with a fake matcher (4 INR a call) and the given run cap. */
+    static FakeRun fakeRun(String runCapInr) throws Exception {
         AppProperties props = TestAppProperties.fromApplicationYml();
         props.getMatching().setPrompt("issue_matching_v4");
         props.getMatching().getShortlist().setAiTitles(false);
@@ -199,8 +202,7 @@ class MatchingEvalPromptComparisonTest {
                     return new MatchingResult(null, issues, Map.of(), List.of(), List.of(), "hash", 1000, 500, 200, 300, Map.of());
                 });
 
-        // run cap INR 10: v3 runs both notices (8), v4 runs the first (12 >= 10), its second is not run
-        LiveRunGuard guard = new LiveRunGuard(Map.of("LIVE_MAX_RUN_COST_INR", "10", "LIVE_MAX_NOTICE_COST_INR", "5")::get);
+        LiveRunGuard guard = new LiveRunGuard(Map.of("LIVE_MAX_RUN_COST_INR", runCapInr, "LIVE_MAX_NOTICE_COST_INR", "5")::get);
         List<Resource> notices = List.of(noticeJson("syn_cmp_1"), noticeJson("syn_cmp_2"));
 
         PrintStream original = System.out;
@@ -215,7 +217,18 @@ class MatchingEvalPromptComparisonTest {
             System.setOut(original);
             System.setErr(originalErr);
         }
-        String out = buf.toString(StandardCharsets.UTF_8);
+        return new FakeRun(run, buf.toString(StandardCharsets.UTF_8), ledger, promptAtCall, props);
+    }
+
+    @Test
+    void twoPrompts_oneTable_theRunCapCoversBothPrompts_andTheEstimateComesBeforeTheFirstCall() throws Exception {
+        // run cap INR 10: v3 runs both notices (8), v4 runs the first (12 >= 10), its second is not run
+        FakeRun fake = fakeRun("10");
+        ObjectNode run = fake.run();
+        String out = fake.out();
+        RunCostLedger ledger = fake.ledger();
+        List<String> promptAtCall = fake.promptAtCall();
+        AppProperties props = fake.props();
 
         assertEquals(List.of("issue_matching_v3", "issue_matching_v3", "issue_matching_v4"), promptAtCall);
         assertEquals("issue_matching_v4", props.getMatching().getPrompt(), "the configured prompt is restored after the run");
@@ -265,5 +278,56 @@ class MatchingEvalPromptComparisonTest {
         String file = MatchingEvalRunnerTest.comparisonMarkdownFile("ts", "fake-model", List.of("issue_matching_v3", "issue_matching_v4"), run);
         assertTrue(file.startsWith("# Matching evaluation ts\n\nModel: fake-model. Prompts: issue_matching_v3, issue_matching_v4. Run cost: INR 12.0000.\n\n| set |"), file);
         assertFalse(file.contains("Excess input tax credit"), "no notice text in the comparison file");
+    }
+
+    /** Per-notice keys of the results JSON that this tool adds (documented in docs/matching-score-tool.md). */
+    static final List<String> NOTICE_KEYS = List.of("issues_expected", "issues_correct_primary", "issues_wrong",
+            "issues_unsure_expected_among_candidates", "issues_unsure_expected_not_among_candidates", "issues_right_card_in_alternates",
+            "issues_missed", "issues_extra", "issues_primary_right_status_wrong", "objections_by_code", "objections_layout",
+            "objections_covered", "objections_uncovered", "objections_uncovered_labels", "objections_expected",
+            "objections_expected_field", "objections_count_matches_key", "cost_inr", "billed_calls", "billed_tokens");
+    /** Per-set keys of the results JSON that this tool adds. */
+    static final List<String> SET_KEYS = List.of("prompt", "issues_unsure_expected_among_candidates",
+            "issues_unsure_expected_not_among_candidates", "objections_by_code", "objections_covered", "objections_uncovered",
+            "notices_with_uncovered_objection", "objection_counts_compared", "objection_counts_matching_key", "total_cost_inr");
+
+    @Test
+    void theReportFile_carriesTheOutcomesObjectionsAndComparison_inParseableForm(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        FakeRun fake = fakeRun("100");
+        List<String> prompts = List.of("issue_matching_v3", "issue_matching_v4");
+        ObjectNode report = new MatchingEvalRunnerTest().reportJson("20261225_120000", "fake-model", "private", prompts, fake.run());
+        java.io.File json = dir.resolve("eval_matching_20261225_120000.json").toFile();
+        OM.writerWithDefaultPrettyPrinter().writeValue(json, report);
+        JsonNode back = OM.readTree(json);
+
+        for (String top : List.of("timestamp", "model", "sets", "prompt_names", "private", "prompts", "comparison", "estimate", "run_cost_inr")) {
+            assertTrue(back.has(top), "top-level key " + top);
+        }
+        for (String prompt : prompts) {
+            JsonNode set = back.path("prompts").path(prompt).path("private");
+            for (String k : SET_KEYS) assertTrue(set.has(k), prompt + " set key " + k);
+            assertEquals(2, set.path("notices").size());
+            for (JsonNode n : set.path("notices")) for (String k : NOTICE_KEYS) assertTrue(n.has(k), prompt + " notice key " + k);
+        }
+        assertEquals(6, back.path("comparison").size());
+        for (JsonNode row : back.path("comparison")) {
+            for (String c : MatchingEvalComparison.COLUMNS) assertTrue(row.has(c), "comparison column " + c);
+        }
+        JsonNode totalV4 = back.path("comparison").get(5);
+        assertEquals("TOTAL", totalV4.path("notice").asText());
+        assertEquals(2, totalV4.path("unsure_expected_among_candidates").asInt());
+        assertEquals(0, totalV4.path("objections_uncovered").asInt());
+        assertEquals(16.0, back.path("run_cost_inr").asDouble(), 1e-9);
+
+        // the Markdown file: heading, then a table whose every row splits into the header's number of cells
+        String md = MatchingEvalRunnerTest.comparisonMarkdownFile("20261225_120000", "fake-model", prompts, fake.run());
+        List<String> tableLines = md.lines().filter(l -> l.startsWith("| ")).toList();
+        assertEquals(1 + 6, tableLines.size());
+        for (String line : tableLines) {
+            assertEquals(MatchingEvalComparison.COLUMNS.size(), line.substring(2, line.length() - 2).split(" \\| ").length, line);
+        }
+        assertFalse(md.contains("Excess input tax credit") || back.toString().contains("Excess input tax credit"),
+                "no notice text in the report files");
     }
 }
