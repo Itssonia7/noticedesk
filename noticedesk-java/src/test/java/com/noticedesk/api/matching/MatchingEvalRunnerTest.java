@@ -133,6 +133,16 @@ class MatchingEvalRunnerTest {
         boolean runPrivate = !"dummy".equals(sets);
         System.out.println("MATCHING_EVAL_SETS=" + sets);
 
+        // MATCHING_EVAL_PROMPTS: comma-separated prompt names (issue_matching_v3, issue_matching_v4) run one after the other
+        // on the same notices, compared in one table; unset = the one prompt in use (MATCHING_PROMPT). Refused before any call.
+        List<String> prompts;
+        try {
+            prompts = MatchingEvalComparison.parsePrompts(envOrProperty("MATCHING_EVAL_PROMPTS"), props.getMatching().getPrompt());
+        } catch (IllegalArgumentException e) {
+            fail(e.getMessage());
+            return;
+        }
+
         // MATCHING_EVAL_SHOW_WHY=true: the model's "why" and not_this_if_checked lines are printed per issue for the
         // private set too (the private notices are synthetic: fictional party, placeholder GSTIN). The notice text
         // is never printed, and the results JSON keeps metrics only either way.
@@ -201,10 +211,7 @@ class MatchingEvalRunnerTest {
             }
         }
 
-        BigDecimal[] spentInr = {BigDecimal.ZERO};
-        ObjectNode dummySummary = runDummy ? evaluateSet("dummy", dummyNotices, false, agent, ledger, spentInr) : null;
-        ObjectNode privateSummary = privateNotices.isEmpty() || abortReason != null ? null
-                : evaluateSet("private", privateNotices, true, agent, ledger, spentInr);
+        ObjectNode run = runPrompts(prompts, props, runDummy, dummyNotices, privateNotices, agent, ledger, guard);
         System.out.printf("Total billed calls: %d (failed: %d, unpriced: %d) | Total cost: %.4f INR (run cap INR %s, commit %s%s)%n",
                 ledger.size(), ledger.failedCalls(), ledger.unpricedCalls(), ledger.totalInr().doubleValue(),
                 guard.maxRunCostInr().toPlainString(), commit.head(), guard.smoke() ? ", SMOKE" : "");
@@ -217,24 +224,47 @@ class MatchingEvalRunnerTest {
         }
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
         File reportFile = new File(resultsDir, "eval_matching_" + timestamp + ".json");
+        File comparisonFile = new File(resultsDir, "eval_matching_" + timestamp + "_comparison.md");
 
-        ObjectNode summaryReport = objectMapper.createObjectNode();
-        summaryReport.put("timestamp", timestamp);
-        summaryReport.put("model", matchingModel);
-        summaryReport.put("sets", sets);
-        if (dummySummary != null) {
-            summaryReport.set("dummy", dummySummary);
-        }
-        if (privateSummary != null) {
-            summaryReport.set("private", privateSummary);   // notice IDs + metrics only
-        }
-
+        ObjectNode summaryReport = reportJson(timestamp, matchingModel, sets, prompts, run);
+        java.nio.file.Files.writeString(comparisonFile.toPath(), comparisonMarkdownFile(timestamp, matchingModel, prompts, run),
+                StandardCharsets.UTF_8);
+        System.out.println("Comparison table written to: " + comparisonFile.getAbsolutePath());
         objectMapper.writerWithDefaultPrettyPrinter().writeValue(reportFile, summaryReport);
         System.out.println("Evaluation report written to: " + reportFile.getAbsolutePath());
         if (abortReason != null) {
             System.err.println("LIVE RUN ABORTED: " + abortReason);
             fail("LIVE RUN ABORTED: " + abortReason);
         }
+    }
+
+    /**
+     * The results JSON: as before, {@code dummy} / {@code private} hold the set summaries (of the first prompt when several
+     * ran); {@code prompts} holds every prompt's summaries, {@code comparison} the table rows, {@code estimate} the call
+     * estimate. Notice ids and numbers only.
+     */
+    ObjectNode reportJson(String timestamp, String model, String sets, List<String> prompts, ObjectNode run) {
+        ObjectNode r = objectMapper.createObjectNode();
+        r.put("timestamp", timestamp);
+        r.put("model", model);
+        r.put("sets", sets);
+        r.set("prompt_names", objectMapper.valueToTree(prompts));
+        JsonNode first = run.path("prompts").path(prompts.get(0));
+        if (first.has("dummy")) r.set("dummy", first.get("dummy"));
+        if (first.has("private")) r.set("private", first.get("private"));   // notice IDs + metrics only
+        r.set("prompts", run.get("prompts"));
+        r.set("comparison", run.get("comparison"));
+        r.set("estimate", run.get("estimate"));
+        r.put("run_cost_inr", run.path("run_cost_inr").asDouble());
+        return r;
+    }
+
+    /** The comparison file: a short heading, then the Markdown table (one row per notice and prompt, then totals). */
+    static String comparisonMarkdownFile(String timestamp, String model, List<String> prompts, ObjectNode run) {
+        return "# Matching evaluation " + timestamp + "\n\n"
+                + "Model: " + model + ". Prompts: " + String.join(", ", prompts) + ". Run cost: INR "
+                + String.format(Locale.ROOT, "%.4f", run.path("run_cost_inr").asDouble()) + ".\n\n"
+                + run.path("comparison_markdown").asText();
     }
 
     private LiveRunGuard guard;
@@ -667,6 +697,96 @@ class MatchingEvalRunnerTest {
     }
 
     /**
+     * Every billed call of one notice (shortlist title pass, matching attempts, failed calls) from the ledger: the number
+     * of calls and their tokens ({@code billed_tokens} = input + cache read + cache write + output).
+     */
+    static void putBilledTokens(ObjectNode item, RunCostLedger ledger, int fromIndex) {
+        List<ApiUsageLogService.UsageCall> calls = ledger.calls();
+        long in = 0, cacheRead = 0, cacheWrite = 0, out = 0;
+        int n = 0;
+        for (ApiUsageLogService.UsageCall c : calls.subList(Math.min(fromIndex, calls.size()), calls.size())) {
+            n++;
+            in += c.inputTokens();
+            cacheRead += c.cacheReadTokens();
+            cacheWrite += c.cacheWriteTokens();
+            out += c.outputTokens();
+        }
+        item.put("billed_calls", n);
+        item.put("billed_input_tokens", in);
+        item.put("billed_cache_read_tokens", cacheRead);
+        item.put("billed_cache_write_tokens", cacheWrite);
+        item.put("billed_output_tokens", out);
+        item.put("billed_tokens", in + cacheRead + cacheWrite + out);
+    }
+
+    /**
+     * Runs the notice sets under each prompt in turn ({@code MATCHING_EVAL_PROMPTS}; one prompt when unset), with the
+     * same agent: the matcher reads {@code matching.prompt} at every call, so setting it switches the rules and the user
+     * message. The run cost cap ({@code LIVE_MAX_RUN_COST_INR}) applies to the whole run across prompts: the spend so far
+     * is carried from set to set and from prompt to prompt. The call estimate is printed before the first call. Returns
+     * {@code prompts} (prompt → set → summary), {@code comparison} (rows) and {@code comparison_markdown}.
+     */
+    ObjectNode runPrompts(List<String> prompts, AppProperties props, boolean runDummy, List<Resource> dummyNotices,
+                          List<Resource> privateNotices, IssueMatchingAgent agent, RunCostLedger ledger, LiveRunGuard runGuard)
+            throws Exception {
+        this.guard = runGuard;
+        int notices = (runDummy ? dummyNotices.size() : 0) + privateNotices.size();
+        AppProperties.Matching.Shortlist sl = props.getMatching().getShortlist();
+        boolean titlePass = sl != null && sl.isEnabled() && sl.isAiTitles();
+        MatchingEvalComparison.Estimate est = MatchingEvalComparison.estimate(notices, prompts.size(), titlePass,
+                runGuard.maxRunCostInr(), runGuard.maxNoticeCostInr());
+        System.out.println("MATCHING_EVAL_PROMPTS=" + String.join(",", prompts) + " (AI title pass " + (titlePass ? "on" : "off") + ")");
+        System.out.println(est.line(runGuard.maxRunCostInr(), runGuard.maxNoticeCostInr()));
+
+        String before = props.getMatching().getPrompt();
+        BigDecimal[] spentInr = {BigDecimal.ZERO};
+        Map<String, Map<String, ObjectNode>> summaries = new LinkedHashMap<>();
+        try {
+            for (String prompt : prompts) {
+                props.getMatching().setPrompt(prompt);
+                System.out.println("=== MATCHING PROMPT " + prompt + " (" + agent.promptVersion() + ") ===");
+                Map<String, ObjectNode> sets = new LinkedHashMap<>();
+                if (runDummy) {
+                    sets.put("dummy", abortReason != null ? null : evaluateSet("dummy", dummyNotices, false, agent, ledger, spentInr));
+                }
+                if (!privateNotices.isEmpty()) {
+                    sets.put("private", abortReason != null ? null : evaluateSet("private", privateNotices, true, agent, ledger, spentInr));
+                }
+                summaries.put(prompt, sets);
+                for (ObjectNode sum : sets.values()) if (sum != null) sum.put("prompt", prompt);
+            }
+        } finally {
+            props.getMatching().setPrompt(before);
+        }
+
+        List<MatchingEvalComparison.Row> rows = MatchingEvalComparison.rows(summaries);
+        String table = MatchingEvalComparison.markdown(rows);
+        System.out.println("=== MATCHING PROMPT COMPARISON (per notice and totals) ===");
+        System.out.print(table);
+        System.out.printf(Locale.ROOT, "Run spend across all prompts: INR %.4f (run cap INR %s)%n", spentInr[0].doubleValue(),
+                runGuard.maxRunCostInr().toPlainString());
+
+        ObjectNode out = objectMapper.createObjectNode();
+        ObjectNode byPrompt = out.putObject("prompts");
+        summaries.forEach((prompt, sets) -> {
+            ObjectNode p = byPrompt.putObject(prompt);
+            sets.forEach((set, sum) -> {
+                if (sum != null) p.set(set, sum);
+            });
+        });
+        out.set("comparison", MatchingEvalComparison.json(rows, objectMapper));
+        out.put("comparison_markdown", table);
+        out.put("run_cost_inr", spentInr[0].doubleValue());
+        ObjectNode e = out.putObject("estimate");
+        e.put("notices", est.notices());
+        e.put("prompts", est.prompts());
+        e.put("min_calls", est.minCalls());
+        e.put("max_calls", est.maxCalls());
+        e.put("worst_case_inr", est.worstCaseInr());
+        return out;
+    }
+
+    /**
      * Evaluates one notice set. The returned JSON holds only notice IDs and metrics; for the private
      * set nothing from the notice text or the model's explanation is printed or stored.
      */
@@ -796,6 +916,14 @@ class MatchingEvalRunnerTest {
                 errorCallsCount++;
                 wrongMatches.add(new WrongMatchInfo(noticeId, "Successful Match", "ERROR",
                         "Call failed or returned fallback result: " + result.flags() + (isPrivate ? "" : " | detail: " + whyStr)));
+                ObjectNode errorItem = objectMapper.createObjectNode();
+                errorItem.put("notice_id", noticeId);
+                errorItem.put("document_type", docType);
+                errorItem.put("error", true);
+                errorItem.put("cost_inr", noticeInr.doubleValue());
+                putBilledTokens(errorItem, ledger, callCheckpoint);
+                errorItem.set("result_flags", objectMapper.valueToTree(result.flags()));
+                noticeEvalResults.add(errorItem);
                 continue;
             }
 
@@ -894,6 +1022,7 @@ class MatchingEvalRunnerTest {
             evalItem.put("cache_read_tokens", result.cacheReadTokens());
             evalItem.put("cache_write_tokens", result.cacheWriteTokens());
             evalItem.put("cost_inr", noticeInr.doubleValue());
+            putBilledTokens(evalItem, ledger, callCheckpoint);
             evalItem.put("issues_expected", cards.expected());
             evalItem.put("issues_correct_primary", cards.correct());
             evalItem.put("issues_primary_right_status_wrong", cards.primaryRightStatusWrong());
