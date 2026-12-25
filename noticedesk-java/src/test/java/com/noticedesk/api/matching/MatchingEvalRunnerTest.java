@@ -11,6 +11,8 @@ import com.noticedesk.api.service.llm.ApiUsageLogService;
 import com.noticedesk.api.service.llm.NoticeCallBudget;
 import com.noticedesk.api.service.llm.LlmFactory;
 import com.noticedesk.api.service.matching.CatalogueService;
+import com.noticedesk.api.service.matching.NoticeObjections;
+import com.noticedesk.api.service.matching.ObjectionCoverage;
 import com.noticedesk.api.service.llm.LlmFatalException;
 import com.noticedesk.api.testsupport.LiveRunGuard;
 import com.noticedesk.api.testsupport.PrivateSetSupport;
@@ -597,6 +599,55 @@ class MatchingEvalRunnerTest {
     }
 
     /**
+     * The notice's objections as the pipeline counts them by code ({@link NoticeObjections#read}, the reading the
+     * pipeline's coverage check and the v4 objections block use) and how many of them the matcher's issues cover
+     * ({@link ObjectionCoverage#check}, the same check). {@code uncoveredLabels} are the labels as written ("Objection 7");
+     * no title or notice text. {@code expected} is the answer key's {@code expected_objections}, else its
+     * {@code expected_issues} ({@code expectedField} names which), else null.
+     */
+    record ObjectionFigures(int byCode, int covered, int uncovered, String layout, List<String> uncoveredLabels,
+                            Integer expected, String expectedField) {
+        /** True when the answer key gives a count and the code's count equals it; null when the key gives none. */
+        Boolean countMatchesKey() {
+            return expected == null ? null : expected == byCode;
+        }
+    }
+
+    static final String KEY_EXPECTED_OBJECTIONS = "expected_objections";
+    static final String KEY_EXPECTED_ISSUES = "expected_issues";
+
+    /**
+     * Runs the pipeline's code-side objection count and coverage on the notice text and the matcher's issues. The pipeline
+     * runs it on the issues after its code steps (code defects merged, stage correction, unsure and validity gates); those
+     * steps add defect issues (which never cover) or change status and cards but keep each issue's paragraphs, so the
+     * matcher's own issues give the same coverage in the cases the tests show.
+     */
+    static ObjectionFigures objectionFigures(String noticeText, List<MatchedIssue> issues, JsonNode answerKey) {
+        NoticeObjections.Reading reading = NoticeObjections.read(noticeText == null ? "" : noticeText);
+        ObjectionCoverage.Result cov = ObjectionCoverage.check(reading, issues == null ? List.of() : issues, noticeText);
+        List<String> labels = cov.uncovered().stream().map(NoticeObjections.Objection::label).toList();
+        Integer expected = null;
+        String field = null;
+        if (answerKey != null && answerKey.path(KEY_EXPECTED_OBJECTIONS).canConvertToInt()) {
+            expected = answerKey.path(KEY_EXPECTED_OBJECTIONS).asInt();
+            field = KEY_EXPECTED_OBJECTIONS;
+        } else if (answerKey != null && answerKey.path(KEY_EXPECTED_ISSUES).canConvertToInt()) {
+            expected = answerKey.path(KEY_EXPECTED_ISSUES).asInt();
+            field = KEY_EXPECTED_ISSUES;
+        }
+        return new ObjectionFigures(cov.count(), cov.count() - cov.uncovered().size(), cov.uncovered().size(), reading.layout(),
+                labels, expected, field);
+    }
+
+    /** The per-notice objections line: count by code and layout, covered, uncovered (labels), and the key's count. */
+    static String objectionsLine(String noticeId, ObjectionFigures o) {
+        String key = o.expected() == null ? "key gives no count"
+                : "key " + o.expectedField() + "=" + o.expected() + (o.countMatchesKey() ? ": match" : ": DIFFERS");
+        return "  " + noticeId + " objections: by_code=" + o.byCode() + " (layout " + o.layout() + ") covered=" + o.covered()
+                + " uncovered=" + o.uncovered() + (o.uncoveredLabels().isEmpty() ? "" : " " + o.uncoveredLabels()) + " | " + key;
+    }
+
+    /**
      * The outcome counts in one fixed order, as printed per notice and per set: correct, confident wrong card, unsure
      * (expected card among candidates), unsure (expected card not among candidates), right card only in alternates,
      * missed, extra; then the primary-right-status-wrong count, which is none of these.
@@ -654,6 +705,14 @@ class MatchingEvalRunnerTest {
         int cardUnsureAmong = 0;
         int cardUnsureNotAmong = 0;
         int noticesAllIssuesCorrect = 0;
+
+        // objections counted by code (the pipeline's reading) and covered by the matcher's issues
+        int objectionsByCode = 0;
+        int objectionsCovered = 0;
+        int objectionsUncovered = 0;
+        int noticesWithUncovered = 0;
+        int objectionCountsCompared = 0;
+        int objectionCountsMatched = 0;
 
         // v3 defect issues: returned (kind = defect) and expected (card in defect_cards.txt; skipped without the file)
         int defectReturned = 0;
@@ -800,6 +859,16 @@ class MatchingEvalRunnerTest {
             cardUnsureNotAmong += cards.unsureExpectedNotAmongCandidates();
             if (cards.allCorrect()) noticesAllIssuesCorrect++;
             System.out.println(headlineLine(noticeId, cards));
+            ObjectionFigures objections = objectionFigures(ocrText, result.issues(), answerKey);
+            System.out.println(objectionsLine(noticeId, objections));
+            objectionsByCode += objections.byCode();
+            objectionsCovered += objections.covered();
+            objectionsUncovered += objections.uncovered();
+            if (objections.uncovered() > 0) noticesWithUncovered++;
+            if (objections.expected() != null) {
+                objectionCountsCompared++;
+                if (objections.countMatchesKey()) objectionCountsMatched++;
+            }
             wrongMatches.addAll(cards.wrong());
 
             // Issue splitting (prompt rule 4): one issue per distinct ground; consequential interest / penalty not split
@@ -834,6 +903,16 @@ class MatchingEvalRunnerTest {
             evalItem.put("issues_extra", cards.extra());
             evalItem.put("issues_unsure_expected_among_candidates", cards.unsureExpectedAmongCandidates());
             evalItem.put("issues_unsure_expected_not_among_candidates", cards.unsureExpectedNotAmongCandidates());
+            evalItem.put("objections_by_code", objections.byCode());
+            evalItem.put("objections_layout", objections.layout());
+            evalItem.put("objections_covered", objections.covered());
+            evalItem.put("objections_uncovered", objections.uncovered());
+            evalItem.set("objections_uncovered_labels", objectMapper.valueToTree(objections.uncoveredLabels()));
+            if (objections.expected() != null) {
+                evalItem.put("objections_expected", objections.expected());
+                evalItem.put("objections_expected_field", objections.expectedField());
+                evalItem.put("objections_count_matches_key", objections.countMatchesKey());
+            }
             evalItem.put("all_issues_correct", cards.allCorrect());
             evalItem.put("defect_issues_returned", defectIssuesReturned(result.issues()));
             if (defectCardIds != null) evalItem.put("defect_issues_expected", defectIssuesExpected(answerKey, defectCardIds));
@@ -874,6 +953,9 @@ class MatchingEvalRunnerTest {
         System.out.println("Outcomes (" + setName + " set): " + outcomesText(cardIssuesExpected, cardIssuesCorrect, cardIssuesWrong,
                 cardUnsureAmong, cardUnsureNotAmong, cardRightInAlternates, cardIssuesMissed, cardIssuesExtra, cardPrimaryRightStatusWrong));
         System.out.printf("Notices with all issues correct (status+primary card, no extra): %d of %d successful%n", noticesAllIssuesCorrect, successfulCalls);
+        System.out.println("Objections by code (" + setName + " set): total=" + objectionsByCode + " | covered by the matcher=" + objectionsCovered
+                + " | uncovered=" + objectionsUncovered + " | notices with an uncovered objection=" + noticesWithUncovered
+                + " | count equals the key's on " + objectionCountsMatched + " of " + objectionCountsCompared + " notice(s) with a count");
         System.out.println("Defect issues (kind=defect): returned=" + defectReturned + " | expected="
                 + (defectCardIds == null ? "n/a (no defect_cards.txt)" : String.valueOf(defectExpected)));
         System.out.println("Client facts (v3.2): issues with client facts=" + clientFactIssues
@@ -920,6 +1002,12 @@ class MatchingEvalRunnerTest {
         summaryReport.put("issues_extra", cardIssuesExtra);
         summaryReport.put("issues_unsure_expected_among_candidates", cardUnsureAmong);
         summaryReport.put("issues_unsure_expected_not_among_candidates", cardUnsureNotAmong);
+        summaryReport.put("objections_by_code", objectionsByCode);
+        summaryReport.put("objections_covered", objectionsCovered);
+        summaryReport.put("objections_uncovered", objectionsUncovered);
+        summaryReport.put("notices_with_uncovered_objection", noticesWithUncovered);
+        summaryReport.put("objection_counts_compared", objectionCountsCompared);
+        summaryReport.put("objection_counts_matching_key", objectionCountsMatched);
         summaryReport.put("issue_card_accuracy_pct", RunCostLedger.pctValue(cardIssuesCorrect, cardIssuesExpected, successfulCalls));
         summaryReport.put("notices_all_issues_correct", noticesAllIssuesCorrect);
         summaryReport.put("defect_issues_returned", defectReturned);
