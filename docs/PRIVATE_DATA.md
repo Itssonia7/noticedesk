@@ -17,6 +17,8 @@ noticedesk-private/                 # anywhere outside the repo, e.g. ~/noticede
 ├── templates/*.json                # reply_templates rows  (template_id, version, card_id, blocks, ...)
 ├── stage_templates/*.json          # stage_templates rows  (stage, version, sections, ...)
 ├── notices/*.json                  # real notices for the matching eval (same shape as testbench notices)
+├── synthetic/*.pdf + *.md          # synthetic notice PDFs with answer keys, turned into notices/*.json by the
+│                                   # local SyntheticNoticeConverter (docs/matching-score-tool.md)
 ├── pdf/*.pdf                       # real notice PDFs for V7PdfPipelineRunnerTest (V7_PDF_NOTICES)
 ├── results/                        # written by the PDF runner: <id>_ocr_anon.txt, <id>_anon_map.json (the real
 │                                   # identifiers behind the placeholders), <id>_draft_anon.txt, <id>_draft.txt / .docx,
@@ -47,6 +49,9 @@ SPRING_PROFILES_ACTIVE=private-seed mvn -f noticedesk-java/pom.xml spring-boot:r
     the run before any call. Unset = every `*.json` in the folder.
   - `LIVE_SMOKE=true` still runs one dummy notice only; with `MATCHING_EVAL_SETS=private` it runs the
     first private notice instead.
+  - `MATCHING_EVAL_PROMPTS` = optional comma-separated prompt names (`issue_matching_v3,issue_matching_v4`): the same
+    notices under each prompt, one comparison table, one run cost cap across all prompts. The outcomes (unsure
+    included), the objections counted by code and the comparison are described in `docs/matching-score-tool.md`.
   - `MATCHING_EVAL_SHOW_WHY` = `false` (default) | `true`. With `true` the model's per-issue `why` text
     and its `not_this_if_checked` lines are printed for the private set too, in the console (one `why`
     line and one `not_this_if` line per issue, prefixed with the notice id and issue number; the
